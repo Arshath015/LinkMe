@@ -1,0 +1,42 @@
+{
+  "name": "Sample Candidate",
+  "contact": {
+    "phone": "",
+    "email": "candidate@example.com",
+    "linkedin": "",
+    "github": "",
+    "portfolio": ""
+  },
+  "location": {
+    "city": "Dubai",
+    "country": "UAE"
+  },
+  "taglines": {
+    "ai-engineer": "AI ENGINEER",
+    "automation-engineer": "AUTOMATION ENGINEER",
+    "creative-engineer": "CREATIVE ENGINEER",
+    "ml-engineer": "ML ENGINEER",
+    "default": "AI ENGINEER"
+  },
+  "summaryVariants": {
+    "ai-engineer": "Sample summary.",
+    "automation-engineer": "Sample summary.",
+    "creative-engineer": "Sample summary.",
+    "gulf": "Sample summary."
+  },
+  "gulf": {
+    "nationality": "",
+    "passportNo": "",
+    "maritalStatus": "",
+    "currentLocationLabel": "",
+    "availability": "",
+    "languages": [
+      {
+        "name": "English",
+        "level": "Fluent"
+      }
+    ],
+    "willingToRelocate": "",
+    "photoAsset": ""
+  }
+}

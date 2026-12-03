@@ -1,0 +1,84 @@
+{
+  "taglines": {
+    "creative-engineer": "CREATIVE ENGINEER",
+    "default": "CREATIVE ENGINEER"
+  },
+  "summaryVariants": {
+    "creative-engineer": "Sample summary.",
+    "default": "Sample summary."
+  },
+  "experience": [
+    {
+      "id": "sample-company",
+      "company": "Sample Company",
+      "location": "Dubai",
+      "startDate": "2024-01",
+      "endDate": null,
+      "endDateLabel": "Present",
+      "titleVariants": {
+        "ai-engineer": "AI Engineer",
+        "automation-engineer": "Automation Engineer",
+        "creative-engineer": "Creative Engineer",
+        "default": "AI Engineer"
+      },
+      "bullets": [
+        {
+          "id": "sample-bullet",
+          "tags": [
+            "python"
+          ],
+          "text": "Built a sample reporting workflow in Python.",
+          "variants": [],
+          "metrics": []
+        }
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "id": "sample-project",
+      "name": "Sample Project",
+      "subtitle": "Demo data",
+      "stack": [
+        "Python"
+      ],
+      "tags": [
+        "python"
+      ],
+      "text": "A fictional project used as demo data.",
+      "variants": []
+    },
+    {
+      "id": "sample-project-two",
+      "name": "Second Sample Project",
+      "subtitle": "Demo data",
+      "stack": [
+        "Python"
+      ],
+      "tags": [
+        "python"
+      ],
+      "text": "A fictional project used as demo data.",
+      "variants": []
+    }
+  ],
+  "skills": [
+    {
+      "category": "Programming",
+      "domains": [
+        "default"
+      ],
+      "items": [
+        "Python",
+        "SQL"
+      ]
+    }
+  ],
+  "certifications": [
+    {
+      "name": "Sample Certificate",
+      "issuer": "Sample Issuer",
+      "detail": null
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# env files (can opt-in for committing if needed)
+.env*
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# secrets - never commit real env values or the raw key file
+.env.txt
+.env.local
+.env*.local
+
+# raw source documents (PDFs/DOCX of actual resumes) - never published.
+# Only the derived, structured JSON in src/data/knowledge-base is committed.
+/knowledge-base/
+
+# local sqlite dev db
+*.sqlite
+*.sqlite3
+drizzle/meta/
+
+# local dev persistence (used when BLOB_READ_WRITE_TOKEN is not set)
+/.data/
+
+# screenshots pasted/shared during chat sessions - not part of the codebase
+/snapshot/
+
+.vercel
+.env*
+
+# personal data - stays on this machine only
+/src/data/knowledge-base/
+/src/data/assets/
+*.private.test.ts
+/JD-test/
+/test/
+/dubai-create-ai-agent/
+/private/

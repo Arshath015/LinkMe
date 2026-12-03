@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { normalizeJdAnalysisKeywords, uniqueJdKeywords } from "@/lib/jd/keywords";
+import type { JDAnalysis } from "@/lib/types";
+
+test("deduplicates JD aliases and separates the cloud-infrastructure concept", () => {
+  assert.deepEqual(
+    uniqueJdKeywords([
+      "Google Cloud Platform (GCP)",
+      "GCP",
+      "Google Cloud Platform",
+      "Google Cloud Platform services",
+      "GCP services",
+      "GCP services and cloud infrastructure",
+      "English proficiency C1",
+      "English C1",
+      "AI/ML workload support",
+      "AI/ML workloads",
+    ]),
+    ["Google Cloud Platform (GCP)", "Cloud infrastructure", "English proficiency C1", "AI/ML workloads"]
+  );
+});
+
+test("removes duplicate aliases across JD required and ATS keyword lists", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: ["GCP", "English C1"],
+    preferredSkills: [],
+    atsKeywords: ["Google Cloud Platform (GCP)", "English proficiency C1", "Kubernetes"],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+  assert.deepEqual(normalized.requiredSkills, ["Google Cloud Platform (GCP)", "English proficiency C1"]);
+  assert.deepEqual(normalized.atsKeywords, ["Kubernetes"]);
+});
+
+test("deduplicates cached alias variants when an analysis is restored", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: ["GCP", "Google Cloud Platform (GCP)"],
+    preferredSkills: ["Google Cloud Platform"],
+    atsKeywords: ["GCP services", "AI/ML workload support", "AI/ML workloads"],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+  assert.deepEqual(normalized.requiredSkills, ["Google Cloud Platform (GCP)"]);
+  assert.deepEqual(normalized.preferredSkills, []);
+  assert.deepEqual(normalized.atsKeywords, ["AI/ML workloads"]);
+});
+
+test("normalizes optional requirement fields while keeping legacy analyses compatible", () => {
+  const legacy = normalizeJdAnalysisKeywords({
+    jobTitle: "Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: [],
+    preferredSkills: [],
+    atsKeywords: [],
+    seniorityLevel: "",
+    summary: "",
+  });
+  assert.equal(legacy.yearsExperienceRequired, null);
+  assert.deepEqual(legacy.educationRequirements, []);
+  assert.deepEqual(legacy.certificationRequirements, []);
+
+  const bounded = normalizeJdAnalysisKeywords({
+    ...legacy,
+    yearsExperienceRequired: 80,
+    educationRequirements: ["  Bachelor's degree  ", ""],
+    certificationRequirements: [" AWS certification "],
+  });
+  assert.equal(bounded.yearsExperienceRequired, 60);
+  assert.deepEqual(bounded.educationRequirements, ["Bachelor's degree"]);
+  assert.deepEqual(bounded.certificationRequirements, ["AWS certification"]);
+});

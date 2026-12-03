@@ -1,0 +1,429 @@
+import "server-only";
+import Groq from "groq-sdk";
+import { env } from "@/lib/env.server";
+import {
+  availability,
+  latestUsageForModel,
+  readUsage,
+  recordUsage,
+  usageFromHeaders,
+  type KeyUsage,
+} from "./usage";
+
+/**
+ * Server-side Groq client with multi-key rotation and model fallback.
+ *
+ * Configured keys belong to the same Groq organization, whose limits are
+ * shared per model. The newest response-header snapshot therefore guides key
+ * rotation; adding keys does not multiply the available quota. Failures are
+ * handled according to what actually went wrong:
+ *
+ *   - key is rate-limited / rejected      -> next key
+ *   - model is gone or the request is too
+ *     big for that model's limits         -> next model (other keys can't help)
+ *   - model produced unusable output      -> one more try, then next model
+ *   - the request itself is invalid       -> fail right away with Groq's reason
+ *
+ * Only when every key really is rate-limited do we say so. Keys are never
+ * logged or returned to the caller.
+ */
+
+/**
+ * Tried after the configured models, so a model being retired by Groq (which
+ * is what happened to llama-3.3-70b-versatile) degrades to the next one
+ * instead of taking the whole app down.
+ */
+const BUILTIN_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"];
+
+/** How long we are willing to wait for a rate limit to clear before giving up. */
+const MAX_RATE_LIMIT_WAIT_MS = 15_000;
+
+/** Models Groq told us don't exist, remembered briefly so we stop asking. */
+const unavailableModels = new Map<string, number>();
+const UNAVAILABLE_TTL_MS = 10 * 60 * 1000;
+
+function isUnavailable(model: string): boolean {
+  const until = unavailableModels.get(model);
+  if (!until) return false;
+  if (until < Date.now()) {
+    unavailableModels.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export interface GroqCallOptions {
+  system: string;
+  user: string;
+  temperature?: number;
+  jsonMode?: boolean;
+  maxTokens?: number;
+  /** Override model for this call (otherwise env.groqModel) */
+  model?: string;
+}
+
+type FailureKind =
+  | "rate_limited" // this key is out of capacity for this model
+  | "auth" // this key is invalid / revoked
+  | "model_unavailable" // the model doesn't exist (any more)
+  | "too_large" // the request exceeds the model's per-request token limit
+  | "bad_output" // the model answered, but with nothing usable
+  | "bad_request" // Groq rejected the request itself
+  | "transient"; // network error, timeout, 5xx
+
+interface Failure {
+  model: string;
+  keyIndex: number;
+  kind: FailureKind;
+  status?: number;
+  message: string;
+}
+
+/** Every key is rate-limited on every usable model - waiting is the only fix. */
+export class GroqAllKeysExhaustedError extends Error {
+  constructor(
+    message: string,
+    public failures: Failure[]
+  ) {
+    super(message);
+    this.name = "GroqAllKeysExhaustedError";
+  }
+}
+
+/** The call failed for a reason other than rate limits. */
+export class GroqRequestError extends Error {
+  constructor(
+    message: string,
+    public failures: Failure[]
+  ) {
+    super(message);
+    this.name = "GroqRequestError";
+  }
+}
+
+class UnusableOutputError extends Error {}
+
+function candidateModels(override?: string): string[] {
+  const list = [override, env.groqModel, env.groqFallbackModel, ...BUILTIN_MODELS].filter((m): m is string =>
+    Boolean(m && m.trim())
+  );
+  return list.filter((m, i) => list.indexOf(m) === i);
+}
+
+/** Groq's messages name the organization id; no reason to show that to anyone. */
+function cleanMessage(message: string): string {
+  return message
+    .replace(/\s*in organization `[^`]*`/g, "")
+    .replace(/\s*Need more tokens\?.*$/, "")
+    .trim();
+}
+
+function describeFailure(err: unknown, model: string, keyIndex: number): Failure {
+  if (err instanceof UnusableOutputError) {
+    return { model, keyIndex, kind: "bad_output", message: err.message };
+  }
+  const e = err as {
+    status?: number;
+    code?: string;
+    error?: { code?: string; error?: { code?: string; message?: string } };
+  };
+  const status = e?.status;
+  const code = e?.error?.error?.code ?? e?.error?.code ?? e?.code ?? "";
+  const message = cleanMessage(e?.error?.error?.message ?? (err instanceof Error ? err.message : String(err)));
+
+  let kind: FailureKind;
+  if (status === 413 || /request too large/i.test(message)) kind = "too_large";
+  else if (status === 429) kind = "rate_limited";
+  else if (
+    status === 404 ||
+    code === "model_not_found" ||
+    code === "model_decommissioned" ||
+    /decommissioned|does not exist or you do not have access/i.test(message)
+  )
+    kind = "model_unavailable";
+  else if (status === 401 || status === 403) kind = "auth";
+  else if (code === "json_validate_failed") kind = "bad_output";
+  else if (status !== undefined && status >= 400 && status < 500 && status !== 408) kind = "bad_request";
+  else kind = "transient";
+
+  return { model, keyIndex, kind, status, message };
+}
+
+/**
+ * gpt-oss models "think" before answering, and that thinking is billed
+ * against max_tokens. Left at the default effort it can eat the whole budget
+ * and leave an empty or cut-off answer, so keep it low and give it headroom.
+ */
+function reasoningSettings(model: string, maxTokens: number): { max_tokens: number; reasoning_effort?: "low" } {
+  if (model.includes("gpt-oss")) return { max_tokens: maxTokens + 512, reasoning_effort: "low" };
+  return { max_tokens: maxTokens };
+}
+
+type LatestUsage = (model: string, keyIndex: number) => KeyUsage | undefined;
+
+/**
+ * The supplied snapshot is organization-wide, so all keys have the same
+ * current quota. A random starting point spreads requests without relying on
+ * in-memory state, which serverless instances don't share.
+ */
+function orderKeys(keyCount: number, model: string, latest: LatestUsage): number[] {
+  const now = Date.now();
+  const offset = Math.floor(Math.random() * keyCount);
+  const scored = Array.from({ length: keyCount }, (_, i) => {
+    const keyIndex = (offset + i) % keyCount;
+    const a = availability(latest(model, keyIndex), now);
+    const blocked = a.blockedUntil !== null || (a.requests !== null && a.requests < 1);
+    return { keyIndex, position: i, blocked, blockedUntil: a.blockedUntil ?? Infinity, tokens: a.tokens ?? Infinity };
+  });
+  scored.sort((x, y) => {
+    if (x.blocked !== y.blocked) return x.blocked ? 1 : -1;
+    if (x.blocked && x.blockedUntil !== y.blockedUntil) return x.blockedUntil < y.blockedUntil ? -1 : 1;
+    if (!x.blocked && x.tokens !== y.tokens) return x.tokens > y.tokens ? -1 : 1;
+    return x.position - y.position;
+  });
+  return scored.map((s) => s.keyIndex);
+}
+
+function soonestRecoveryMs(models: string[], keyCount: number, latest: LatestUsage): number | null {
+  const now = Date.now();
+  let soonest: number | null = null;
+  for (const model of models) {
+    if (isUnavailable(model)) continue;
+    for (let k = 0; k < keyCount; k++) {
+      const until = availability(latest(model, k), now).blockedUntil;
+      if (until !== null && (soonest === null || until < soonest)) soonest = until;
+    }
+  }
+  return soonest === null ? null : Math.max(0, soonest - now);
+}
+
+function formatWait(ms: number): string {
+  const s = Math.max(1, Math.ceil(ms / 1000));
+  if (s < 90) return `${s} seconds`;
+  if (s < 5400) return `${Math.ceil(s / 60)} minutes`;
+  return `${Math.round(s / 3600)} hours`;
+}
+
+/** One line per (model, problem) in the server log - never the keys themselves. */
+function logFailures(failures: Failure[]) {
+  const groups = new Map<string, { count: number; sample: string }>();
+  for (const f of failures) {
+    const id = `${f.model} ${f.kind}${f.status ? ` (${f.status})` : ""}`;
+    const g = groups.get(id) ?? { count: 0, sample: f.message };
+    g.count++;
+    groups.set(id, g);
+  }
+  for (const [id, g] of groups) console.warn(`[groq] ${id} x${g.count}: ${g.sample.slice(0, 300)}`);
+}
+
+function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: number | null): Error {
+  const has = (kind: FailureKind) => failures.some((f) => f.kind === kind);
+
+  if (has("rate_limited")) {
+    const when =
+      recoveryMs !== null ? ` Try again in about ${formatWait(recoveryMs)}.` : " Please try again shortly.";
+    const sample = [...failures].reverse().find((f) => f.kind === "rate_limited")?.message ?? "";
+    return new GroqAllKeysExhaustedError(
+      `All ${keyCount} Groq API keys are rate-limited right now.${when} Groq said: ${sample.slice(0, 220)}`,
+      failures
+    );
+  }
+  if (has("too_large")) {
+    return new GroqRequestError(
+      "This request is too large for Groq's free-tier limit on tokens per request. Shorten the job description or additional information and try again.",
+      failures
+    );
+  }
+  if (has("bad_output")) {
+    return new GroqRequestError("The AI model returned an unusable response. Please try again.", failures);
+  }
+  if (has("auth")) {
+    return new GroqRequestError(
+      "Groq rejected the configured API keys (invalid or revoked). Check the GROQ_API_KEY_* environment variables.",
+      failures
+    );
+  }
+  if (has("transient")) {
+    const sample = [...failures].reverse().find((f) => f.kind === "transient")?.message ?? "unknown error";
+    return new GroqRequestError(
+      `Could not reach Groq (${sample.slice(0, 160)}). Check the connection and try again.`,
+      failures
+    );
+  }
+  return new GroqRequestError(
+    "None of the configured Groq models are available. Set GROQ_MODEL / GROQ_FALLBACK_MODEL to models that exist on your Groq account.",
+    failures
+  );
+}
+
+/**
+ * Calls Groq's chat completion API, choosing the best key for each model and
+ * falling through keys and models as described at the top of this file.
+ */
+export async function callGroq(options: GroqCallOptions): Promise<string> {
+  const keys = env.groqApiKeys;
+  if (keys.length === 0) {
+    throw new Error("No Groq API keys configured. Set one or more numbered GROQ_API_KEY_n variables in the environment.");
+  }
+
+  const models = candidateModels(options.model);
+  const usage = await readUsage();
+  const updates = new Map<string, KeyUsage>();
+  const perKeyLatest: LatestUsage = (model, keyIndex) =>
+    updates.get(`${model}#${keyIndex}`) ?? usage.get(model, keyIndex);
+  const latest: LatestUsage = (model) =>
+    latestUsageForModel(
+      Array.from({ length: keys.length }, (_, keyIndex) => perKeyLatest(model, keyIndex))
+    );
+  const note = (u: KeyUsage | null) => {
+    if (u) updates.set(`${u.model}#${u.keyIndex}`, u);
+  };
+
+  const failures: Failure[] = [];
+  let answeredBy: string | null = null;
+
+  try {
+    for (let pass = 0; pass < 2; pass++) {
+      nextModel: for (const model of models) {
+        if (isUnavailable(model)) continue;
+
+        let maxTokens = options.maxTokens ?? 4096;
+        let badOutputs = 0;
+
+        for (const keyIndex of orderKeys(keys.length, model, latest)) {
+          // maxRetries 0: the SDK's own retry would sit waiting on a
+          // rate-limited key, when the right move is to switch keys.
+          const client = new Groq({ apiKey: keys[keyIndex], maxRetries: 0, timeout: 30_000 });
+          let failure: Failure | null = null;
+
+          for (let retry = 0; retry < 2; retry++) {
+            try {
+              const { data: completion, response } = await client.chat.completions
+                .create({
+                  model,
+                  temperature: options.temperature ?? 0.4,
+                  ...reasoningSettings(model, maxTokens),
+                  response_format: options.jsonMode ? { type: "json_object" } : undefined,
+                  messages: [
+                    { role: "system", content: options.system },
+                    { role: "user", content: options.user },
+                  ],
+                })
+                .withResponse();
+              note(usageFromHeaders(keyIndex, model, response.headers, "ok"));
+
+              console.log(
+                `[groq] tokens model=${model} in=${completion.usage?.prompt_tokens ?? 0} out=${completion.usage?.completion_tokens ?? 0}`
+              );
+
+              const choice = completion.choices[0];
+              const content = choice?.message?.content;
+              if (!content || !content.trim()) {
+                throw new UnusableOutputError(
+                  `Empty response from ${model} (finish reason: ${choice?.finish_reason ?? "unknown"}).`
+                );
+              }
+              if (options.jsonMode && choice.finish_reason === "length") {
+                throw new UnusableOutputError(`Response from ${model} was cut off before the JSON was complete.`);
+              }
+
+              answeredBy = model;
+              return content;
+            } catch (err: unknown) {
+              failure = describeFailure(err, model, keyIndex);
+              failures.push(failure);
+              if (failure.kind === "rate_limited") {
+                note(usageFromHeaders(keyIndex, model, (err as { headers?: Headers })?.headers, "rate_limited", failure.message));
+              }
+              // A blip is worth one quick retry on the same key; nothing else is.
+              if (failure.kind === "transient" && retry === 0) {
+                await sleep(400);
+                continue;
+              }
+              break;
+            }
+          }
+
+          if (!failure) continue;
+          if (failure.kind === "bad_request") {
+            throw new GroqRequestError(`Groq rejected the request: ${failure.message}`, failures);
+          }
+          if (failure.kind === "model_unavailable") {
+            unavailableModels.set(model, Date.now() + UNAVAILABLE_TTL_MS);
+            continue nextModel;
+          }
+          if (failure.kind === "too_large") continue nextModel;
+          if (failure.kind === "bad_output") {
+            // Usually the answer ran out of room - give it more and try once more.
+            badOutputs++;
+            if (badOutputs >= 2) continue nextModel;
+            maxTokens = Math.min(Math.round(maxTokens * 1.5), 7000);
+          }
+          // rate_limited / auth / transient / first bad_output: try the next key.
+        }
+      }
+
+      // Nothing answered. If the only thing in the way is rate limits that
+      // clear within a few seconds, wait for the first one and go again.
+      if (pass > 0 || !failures.some((f) => f.kind === "rate_limited")) break;
+      const wait = soonestRecoveryMs(models, keys.length, latest);
+      if (wait === null || wait > MAX_RATE_LIMIT_WAIT_MS) break;
+      await sleep(wait + 250);
+    }
+  } catch (err) {
+    logFailures(failures);
+    throw err;
+  } finally {
+    await recordUsage([...updates.values()], answeredBy);
+  }
+
+  logFailures(failures);
+  throw buildFinalError(failures, keys.length, soonestRecoveryMs(models, keys.length, latest));
+}
+
+/**
+ * Models occasionally emit typographic Unicode punctuation (non-breaking
+ * hyphens, em/en dashes, curly quotes, non-breaking spaces). Carlito doesn't
+ * render a couple of those glyphs with any advance width, which silently
+ * swallows words in the PDF (e.g. a non-breaking hyphen in "end-to-end"
+ * collapses to "endtoend"). The user has also asked for plain, simple
+ * punctuation throughout. So normalize everywhere model text enters the app,
+ * not just at render time. Unicode code points are spelled out explicitly
+ * here (rather than pasted literal characters) so the mapping stays legible.
+ */
+function sanitizeText(value: string): string {
+  return value
+    .replace(/[‐-―]/g, "-") // hyphen, non-breaking hyphen, figure/en/em dash, horizontal bar
+    .replace(/[‘’]/g, "'") // curly single quotes
+    .replace(/[“”]/g, '"') // curly double quotes
+    .replace(/…/g, "...") // ellipsis
+    .replace(/ /g, " "); // non-breaking space
+}
+
+function deepSanitize<T>(value: T): T {
+  if (typeof value === "string") return sanitizeText(value) as unknown as T;
+  if (Array.isArray(value)) return value.map(deepSanitize) as unknown as T;
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = deepSanitize(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export async function callGroqJSON<T = unknown>(
+  options: Omit<GroqCallOptions, "jsonMode">
+): Promise<T> {
+  const raw = await callGroq({ ...options, jsonMode: true });
+  try {
+    return deepSanitize(JSON.parse(raw)) as T;
+  } catch {
+    throw new Error("Groq returned invalid JSON for a structured request.");
+  }
+}

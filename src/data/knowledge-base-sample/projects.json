@@ -1,0 +1,28 @@
+[
+  {
+    "id": "sample-project",
+    "name": "Sample Project",
+    "subtitle": "Demo data",
+    "stack": [
+      "Python"
+    ],
+    "tags": [
+      "python"
+    ],
+    "text": "A fictional project used as demo data.",
+    "variants": []
+  },
+  {
+    "id": "sample-project-two",
+    "name": "Second Sample Project",
+    "subtitle": "Demo data",
+    "stack": [
+      "Python"
+    ],
+    "tags": [
+      "python"
+    ],
+    "text": "A fictional project used as demo data.",
+    "variants": []
+  }
+]

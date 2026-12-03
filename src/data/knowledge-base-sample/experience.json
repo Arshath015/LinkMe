@@ -1,0 +1,27 @@
+[
+  {
+    "id": "sample-company",
+    "company": "Sample Company",
+    "location": "Dubai",
+    "startDate": "2024-01",
+    "endDate": null,
+    "endDateLabel": "Present",
+    "titleVariants": {
+      "ai-engineer": "AI Engineer",
+      "automation-engineer": "Automation Engineer",
+      "creative-engineer": "Creative Engineer",
+      "default": "AI Engineer"
+    },
+    "bullets": [
+      {
+        "id": "sample-bullet",
+        "tags": [
+          "python"
+        ],
+        "text": "Built a sample reporting workflow in Python.",
+        "variants": [],
+        "metrics": []
+      }
+    ]
+  }
+]
