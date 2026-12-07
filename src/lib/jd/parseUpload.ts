@@ -1,19 +1,6 @@
 import "server-only";
 import { Buffer } from "node:buffer";
-import { createRequire } from "node:module";
-import { join } from "node:path";
-
-interface PdfParseModule {
-  PDFParse: new (options: { data: Buffer }) => {
-    getText(params?: { parseHyperlinks?: boolean }): Promise<{ text: string }>;
-    destroy(): Promise<void>;
-  };
-}
-
-function loadPdfParser(): PdfParseModule {
-  const require = createRequire(join(process.cwd(), "package.json"));
-  return require("pdf-parse") as PdfParseModule;
-}
+import { PDFParse } from "pdf-parse";
 
 /**
  * Extracts text from an uploaded document. Supports PDF, DOCX, and plain text.
@@ -30,7 +17,6 @@ export async function extractTextFromUpload(
   const buffer = Buffer.from(await file.arrayBuffer());
 
   if (name.endsWith(".pdf") || file.type === "application/pdf") {
-    const { PDFParse } = loadPdfParser();
     const parser = new PDFParse({ data: buffer });
     try {
       const result = await parser.getText({ parseHyperlinks: options.parseHyperlinks });
