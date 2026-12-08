@@ -90,3 +90,32 @@ test("normalizes optional requirement fields while keeping legacy analyses compa
   assert.deepEqual(bounded.educationRequirements, ["Bachelor's degree"]);
   assert.deepEqual(bounded.certificationRequirements, ["AWS certification"]);
 });
+
+test("keeps only listed transferable skills for automatic inclusion and excludes availability", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "Support Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "domestic",
+    responsibilities: [],
+    requiredSkills: ["Verbal and written communication", "Troubleshooting", "Shift flexibility"],
+    preferredSkills: [],
+    atsKeywords: ["Technical support"],
+    autoIncludedSkills: [
+      "Verbal and written communication",
+      "Troubleshooting",
+      "Technical support",
+      "Shift flexibility",
+      "Excel",
+    ],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  assert.deepEqual(normalizeJdAnalysisKeywords(analysis).autoIncludedSkills, [
+    "Verbal and written communication",
+    "Troubleshooting",
+    "Technical support",
+  ]);
+});

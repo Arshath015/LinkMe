@@ -77,6 +77,10 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
       (keyword) => [canonicalJdKeywordKey(keyword), keyword]
     )
   );
+  const availabilityTerms = /\b(?:availability|shift\s+flexibility|(?:rotational|night|day|weekend)\s+shifts?|rotational\s+week(?:\s+offs?)?|week\s*offs?|work\s+schedules?)\b/i;
+  const autoIncludedSkills = uniqueJdKeywords(analysis.autoIncludedSkills ?? [])
+    .map((keyword) => allLabels.get(canonicalJdKeywordKey(keyword)))
+    .filter((keyword): keyword is string => typeof keyword === "string" && !availabilityTerms.test(keyword));
   const requiredSkills = uniqueJdKeywords(analysis.requiredSkills).map(
     (keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword
   );
@@ -109,6 +113,7 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
     requiredSkills,
     preferredSkills,
     atsKeywords,
+    autoIncludedSkills,
     yearsExperienceRequired,
     educationRequirements,
     certificationRequirements,

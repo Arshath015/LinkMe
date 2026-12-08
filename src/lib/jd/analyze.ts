@@ -48,6 +48,7 @@ Respond with ONLY a JSON object matching this exact shape, no prose outside the 
   "requiredSkills": string[],   // explicitly required technical, domain, functional, and interpersonal skills or qualifications
   "preferredSkills": string[],  // "nice to have" / preferred skills and qualifications
   "atsKeywords": string[],      // up to 25 exact skills, tools, technologies, certifications, or domain terms explicitly present in the JD; return fewer rather than padding or inferring. Never include the company name, location, employment type (e.g. "hybrid", "remote"), or generic phrases. Keep each entry short (a term, not a full clause with qualifiers in parentheses).
+  "autoIncludedSkills": string[], // exact skills from requiredSkills/atsKeywords that are broadly transferable and can be added to Key Skills without claiming specific work history (for example communication, customer support, customer operations, technical support, troubleshooting, issue resolution, and escalation handling). Exclude employer-specific achievements, technologies/tools/certifications that need evidence, and all availability or schedule requirements such as shift flexibility.
   "yearsExperienceRequired": number | null, // explicit minimum years of experience, null if not stated
   "educationRequirements": string[], // explicit degree or education requirements
   "certificationRequirements": string[], // explicitly required certifications, not preferred ones
@@ -72,6 +73,7 @@ function isAnalysisResult(value: unknown): value is JDAnalysis & { containsAiIns
     isStringArray(result.requiredSkills) &&
     isStringArray(result.preferredSkills) &&
     isStringArray(result.atsKeywords) &&
+    isStringArray(result.autoIncludedSkills) &&
     typeof result.seniorityLevel === "string" &&
     typeof result.summary === "string" &&
     (result.yearsExperienceRequired === undefined ||

@@ -4,7 +4,7 @@ import { readApi, errorText } from "@/lib/clientError";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChevronDown, FileText, LoaderCircle, SlidersHorizontal, Trash2 } from "lucide-react";
+import { ChevronDown, FileText, LoaderCircle, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -350,6 +350,8 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
     tracks.find((item) => item.id === id)?.label ?? "Core AI";
   const [additionalInfo, setAdditionalInfo] = useState("");
   const [wantCoverLetter, setWantCoverLetter] = useState(false);
+  const [autoIncludeTransferableSkills, setAutoIncludeTransferableSkills] = useState(false);
+  const [savingSkillPreference, setSavingSkillPreference] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
   const [sessionRestored, setSessionRestored] = useState(false);
@@ -385,6 +387,8 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
   const [activeTab, setActiveTab] = useState<"resume" | "cover-letter">("resume");
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const jdTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const buildAccordionRef = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -392,6 +396,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
       await Promise.resolve();
       if (cancelled) return;
       try {
+        let savedAutoIncludePreference = false;
         const accountResponse = await fetch("/api/account");
         const accountData = await readApi<{ dataScope: string }>(accountResponse);
         if (cancelled) return;
@@ -410,6 +415,17 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
           throw new Error("The account session is invalid. Please sign in again.");
         }
         setAccountScope(accountData.dataScope);
+        try {
+          const preferencesResponse = await fetch("/api/account/preferences");
+          const preferences = await readApi<{ autoIncludeTransferableSkills: boolean }>(preferencesResponse);
+          if (typeof preferences.autoIncludeTransferableSkills !== "boolean") {
+            throw new Error("The saved account preferences are invalid.");
+          }
+          savedAutoIncludePreference = preferences.autoIncludeTransferableSkills;
+          if (!cancelled) setAutoIncludeTransferableSkills(preferences.autoIncludeTransferableSkills);
+        } catch (error) {
+          if (!cancelled) toast.error(errorText(error, "Could not load account preferences."));
+        }
         const stateKey = accountData.dataScope === "legacy"
           ? BUILDER_STATE_KEY
           : `${BUILDER_STATE_KEY}:${accountData.dataScope}`;
@@ -431,14 +447,14 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
           const restoredTrack = availableTracks.some((item) => item.id === saved.track)
             ? saved.track
             : defaultTrack;
+          const normalizedAnalysis = saved.analysis ? normalizeAnalysisSnapshot(saved.analysis) : null;
           const restoredAnalysis =
             saved.view === "resume" ||
             restoredTrack !== saved.track ||
-            saved.analysis?.track !== restoredTrack
+            saved.analysis?.track !== restoredTrack ||
+            (!savedAutoIncludePreference && Boolean(normalizedAnalysis?.autoIncluded?.length))
               ? null
-              : saved.analysis
-                ? normalizeAnalysisSnapshot(saved.analysis)
-                : null;
+              : normalizedAnalysis;
           setJdText(restoredAnalysis?.jdText ?? saved.jdText);
           setJdFile(null);
           setFormat(saved.format);
@@ -564,6 +580,68 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
     setPendingKeywordConfirmation(false);
     setShowAnalysis(false);
   }, []);
+
+  const startNewResume = useCallback(() => {
+    if (generating || analyzing || saving || applyingSuggestions) return;
+    if (dirty && !window.confirm("Discard your unsaved resume edits and start a new resume?")) return;
+
+    setJdText("");
+    setJdFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+    setAdditionalInfo("");
+    setWantCoverLetter(false);
+    setRecord(null);
+    setResume(null);
+    setEditorKnowledgeBase(null);
+    setCoverParagraphs([]);
+    setDirty(false);
+    setSyncKnowledgeBase(false);
+    setClaimedOnResume([]);
+    setEvidenceCandidates([]);
+    setSelectedEvidenceKeys([]);
+    setChangedFields(new Set());
+    setActiveTab("resume");
+    resetAnalysis();
+    refreshPreview();
+    window.history.replaceState(null, "", window.location.pathname);
+    if (buildAccordionRef.current) buildAccordionRef.current.open = true;
+    window.requestAnimationFrame(() => jdTextareaRef.current?.focus());
+  }, [
+    analyzing,
+    applyingSuggestions,
+    dirty,
+    generating,
+    refreshPreview,
+    resetAnalysis,
+    saving,
+  ]);
+
+  const updateAutoIncludePreference = useCallback(async (enabled: boolean) => {
+    if (enabled === autoIncludeTransferableSkills) return;
+    setSavingSkillPreference(true);
+    try {
+      const response = await fetch("/api/account/preferences", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ autoIncludeTransferableSkills: enabled }),
+      });
+      const saved = await readApi<{ autoIncludeTransferableSkills: boolean }>(response);
+      if (typeof saved.autoIncludeTransferableSkills !== "boolean") {
+        throw new Error("The saved account preferences are invalid.");
+      }
+      setAutoIncludeTransferableSkills(saved.autoIncludeTransferableSkills);
+      resetAnalysis();
+      toast.success(
+        saved.autoIncludeTransferableSkills
+          ? "Transferable skills will be included in Key Skills for this account."
+          : "Automatic transferable-skill inclusion is off for this account."
+      );
+    } catch (error) {
+      toast.error(errorText(error, "Could not save this account preference."));
+    } finally {
+      setSavingSkillPreference(false);
+    }
+  }, [autoIncludeTransferableSkills, resetAnalysis]);
 
   const loadRecord = useCallback((recordData: GenerationRecord) => {
     const r = normalizeGenerationRecord(recordData);
@@ -1299,10 +1377,21 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                     <p>Choose a section to continue.</p>
                   </div>
                 </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  aria-label="Create new resume"
+                  title="Create new resume"
+                  disabled={generating || analyzing || saving || applyingSuggestions}
+                  onClick={startNewResume}
+                >
+                  <Plus aria-hidden="true" />
+                </Button>
               </div>
 
               <div className="generator-sidebar-sections">
-                <details className="generator-sidebar-accordion">
+                <details ref={buildAccordionRef} className="generator-sidebar-accordion">
                   <summary>
                     <span>Build your resume</span>
                     <ChevronDown aria-hidden="true" />
@@ -1312,6 +1401,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                       <div className="flex flex-col gap-2">
                         <SectionLabel>Job Description</SectionLabel>
                         <Textarea
+                          ref={jdTextareaRef}
                           placeholder="Paste the full job description here..."
                           value={jdText}
                           onChange={(event) => {
@@ -1424,7 +1514,21 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                         Also generate a cover letter
                       </label>
 
-                      <Button size="lg" onClick={onAnalyze} disabled={generating || analyzing}>
+                      <div className="space-y-1">
+                        <label className="flex cursor-pointer items-center gap-2 text-sm">
+                          <Checkbox
+                            checked={autoIncludeTransferableSkills}
+                            onCheckedChange={(checked) => void updateAutoIncludePreference(checked === true)}
+                            disabled={savingSkillPreference}
+                          />
+                          Automatically include transferable skills in Key Skills
+                        </label>
+                        <p className="pl-6 text-xs text-muted-foreground">
+                          Account-wide opt-in. Does not add experience claims or availability.
+                        </p>
+                      </div>
+
+                      <Button size="lg" onClick={onAnalyze} disabled={generating || analyzing || savingSkillPreference}>
                         {analyzing ? "Analyzing..." : analysis ? "Analyze another job" : "Analyze job"}
                       </Button>
                       <GroqUsageRing />

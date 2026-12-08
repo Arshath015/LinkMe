@@ -4,6 +4,7 @@ import { analyzeJobDescription } from "@/lib/jd/analyze";
 import { selectTailoredContent } from "@/lib/matching/select-content";
 import { generateCoverLetter } from "@/lib/matching/generate-cover-letter";
 import { computeAtsScore } from "@/lib/matching/ats-score";
+import { applyAccountSkillPreference } from "@/lib/account-preferences";
 import { resolveResume } from "@/lib/resume/resolve";
 import { getKnowledgeBase, getProfilePhoto } from "@/lib/knowledge-base";
 import { CoverLetterDocument } from "@/lib/pdf/templates/CoverLetterDocument";
@@ -33,6 +34,8 @@ export interface GenerateInput {
   jdAnalysis?: JDAnalysis;
   /** JD keywords the candidate confirmed real experience with for this job. */
   confirmedKeywords?: string[];
+  /** Account opt-in for adding transferable skills to Key Skills without experience claims. */
+  autoIncludeTransferableSkills?: boolean;
   dataScope?: UserDataScope;
 }
 
@@ -47,7 +50,8 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const dataScope = input.dataScope ?? "legacy";
 
   const confirmedKeywords = input.confirmedKeywords ?? [];
-  const jdAnalysis = input.jdAnalysis ?? (await analyzeJobDescription(jdText));
+  const analyzed = input.jdAnalysis ?? (await analyzeJobDescription(jdText));
+  const jdAnalysis = applyAccountSkillPreference(analyzed, input.autoIncludeTransferableSkills === true);
   const selectedContent = await selectTailoredContent(
     jdAnalysis,
     format,

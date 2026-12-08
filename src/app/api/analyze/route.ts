@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyzeJobDescription } from "@/lib/jd/analyze";
+import { applyAccountSkillPreference, getAccountPreferences } from "@/lib/account-preferences";
 import { GroqAllKeysExhaustedError, GroqRequestError } from "@/lib/groq/client";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import { getKnowledgeBase, hasKnowledgeBaseTrack, hasResumeContent, updateKnowledgeBase } from "@/lib/knowledge-base";
@@ -92,7 +93,9 @@ export async function POST(req: NextRequest) {
         console.warn("project extraction skipped", error instanceof Error ? error.message : error);
       }
     }
-    const jdAnalysis = await analyzeJobDescription(jdText);
+    const preferences = await getAccountPreferences(account.dataScope);
+    const rawAnalysis = await analyzeJobDescription(jdText);
+    const jdAnalysis = applyAccountSkillPreference(rawAnalysis, preferences.autoIncludeTransferableSkills);
     const finalEligibleKb = visibleKnowledgeBase(kb);
     return NextResponse.json({
       track,

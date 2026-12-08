@@ -12,6 +12,8 @@ export interface JDAnalysis {
   requiredSkills: string[];
   preferredSkills: string[];
   atsKeywords: string[];
+  /** Transferable skills the candidate authorized adding to Key Skills without experience claims. */
+  autoIncludedSkills?: string[];
   seniorityLevel: string;
   summary: string;
   /** Optional for compatibility with saved analyses created before requirement extraction. */

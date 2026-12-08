@@ -57,6 +57,36 @@ test("shows supported skill keywords as automatic additions before generation", 
   assert.equal(gcpItems.length, 1);
 });
 
+test("automatically includes transferable JD skills only in Key Skills", () => {
+  const kb = createEmptyKnowledgeBase();
+  const jd: JDAnalysis = {
+    ...job,
+    requiredSkills: [
+      "Customer Support",
+      "Verbal and written communication",
+      "Technical support",
+      "Shift flexibility",
+    ],
+    atsKeywords: ["Troubleshooting"],
+    autoIncludedSkills: [
+      "Customer Support",
+      "Verbal and written communication",
+      "Technical support",
+      "Troubleshooting",
+    ],
+  };
+
+  assert.deepEqual(autoIncludedSkillKeywords(kb, jd), jd.autoIncludedSkills);
+  const coverage = knowledgeBaseCoverage(kb, jd);
+  assert.deepEqual(coverage.weak, jd.autoIncludedSkills);
+  assert.deepEqual(coverage.missing, ["Shift flexibility"]);
+
+  const resume = topUpSkillsFromKnowledgeBase(emptyResume, jd, kb);
+  const coreCompetencies = resume.skills.find((skill) => skill.category === "Core Competencies");
+  assert.deepEqual(coreCompetencies?.items.split(/,\s*/), jd.autoIncludedSkills);
+  assert.deepEqual(resume.experience, []);
+});
+
 test("ATS scoring counts acronym and expanded-form aliases only once", () => {
   const resume = {
     ...emptyResume,
