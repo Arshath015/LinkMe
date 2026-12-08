@@ -56,12 +56,19 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export function groqAttemptTimeout(deadlineAt: number | undefined, now = Date.now()): number | null {
+  if (deadlineAt === undefined) return 30_000;
+  const remaining = deadlineAt - now;
+  return remaining > 0 ? Math.max(1, Math.min(30_000, Math.ceil(remaining))) : null;
+}
+
 export interface GroqCallOptions {
   system: string;
   user: string;
   temperature?: number;
   jsonMode?: boolean;
   maxTokens?: number;
+  maxDurationMs?: number;
   /** Override model for this call (otherwise env.groqModel) */
   model?: string;
 }
@@ -285,23 +292,41 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
 
   const failures: Failure[] = [];
   let answeredBy: string | null = null;
+  let deadlineExceeded = false;
+  const deadlineAt =
+    options.maxDurationMs === undefined
+      ? undefined
+      : Date.now() + Math.max(1, options.maxDurationMs);
 
   try {
     for (let pass = 0; pass < 2; pass++) {
-      nextModel: for (const model of models) {
+      requestPass: for (const model of models) {
         if (isUnavailable(model)) continue;
 
         let maxTokens = options.maxTokens ?? 4096;
         let badOutputs = 0;
 
         for (const keyIndex of orderKeys(keys.length, model, latest)) {
-          // maxRetries 0: the SDK's own retry would sit waiting on a
-          // rate-limited key, when the right move is to switch keys.
-          const client = new Groq({ apiKey: keys[keyIndex], maxRetries: 0, timeout: 30_000 });
           let failure: Failure | null = null;
 
           for (let retry = 0; retry < 2; retry++) {
+            const timeout = groqAttemptTimeout(deadlineAt);
+            if (timeout === null) {
+              failures.push({
+                model,
+                keyIndex,
+                kind: "transient",
+                status: 408,
+                message: `Groq request exceeded its ${Math.ceil((options.maxDurationMs ?? 0) / 1000)}-second deadline.`,
+              });
+              deadlineExceeded = true;
+              break;
+            }
+
             try {
+              // maxRetries 0: the SDK's own retry would sit waiting on a
+              // rate-limited key, when the right move is to switch keys.
+              const client = new Groq({ apiKey: keys[keyIndex], maxRetries: 0, timeout });
               const { data: completion, response } = await client.chat.completions
                 .create({
                   model,
@@ -348,24 +373,27 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
             }
           }
 
+          if (deadlineExceeded) break requestPass;
           if (!failure) continue;
           if (failure.kind === "bad_request") {
             throw new GroqRequestError(`Groq rejected the request: ${failure.message}`, failures);
           }
           if (failure.kind === "model_unavailable") {
             unavailableModels.set(model, Date.now() + UNAVAILABLE_TTL_MS);
-            continue nextModel;
+            continue requestPass;
           }
-          if (failure.kind === "too_large") continue nextModel;
+          if (failure.kind === "too_large") continue requestPass;
           if (failure.kind === "bad_output") {
             // Usually the answer ran out of room - give it more and try once more.
             badOutputs++;
-            if (badOutputs >= 2) continue nextModel;
+            if (badOutputs >= 2) continue requestPass;
             maxTokens = Math.min(Math.round(maxTokens * 1.5), 7000);
           }
           // rate_limited / auth / transient / first bad_output: try the next key.
         }
       }
+
+      if (deadlineExceeded) break;
 
       // Nothing answered. If the only thing in the way is rate limits that
       // clear within a few seconds, wait for the first one and go again.
@@ -382,6 +410,12 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
   }
 
   logFailures(failures);
+  if (deadlineExceeded) {
+    throw new GroqRequestError(
+      `Groq did not respond within ${Math.ceil((options.maxDurationMs ?? 0) / 1000)} seconds. Please try again.`,
+      failures
+    );
+  }
   throw buildFinalError(failures, keys.length, soonestRecoveryMs(models, keys.length, latest));
 }
 

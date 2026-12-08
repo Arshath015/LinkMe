@@ -349,6 +349,7 @@ export async function extractExperienceProjects(
       user: `EXISTING PROJECT NAMES (reuse rather than duplicate when appropriate): ${existingNames || "(none)"}\n\nEXPERIENCE CATALOG:\n${experienceCatalog.slice(0, 16000)}`,
       temperature: 0.1,
       maxTokens: 2500,
+      maxDurationMs: 20_000,
     })
   );
 

@@ -68,6 +68,7 @@ export async function analyzeJobDescription(rawText: string): Promise<JDAnalysis
       system: SYSTEM_PROMPT,
       user: trimmed.slice(0, 12000),
       temperature: 0.1,
+      maxDurationMs: 75_000,
     });
   } catch (error) {
     console.warn("job analysis fell back to keywords only", error instanceof Error ? error.message : error);
