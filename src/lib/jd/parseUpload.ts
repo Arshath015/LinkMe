@@ -1,5 +1,6 @@
 import "server-only";
 import { Buffer } from "node:buffer";
+import "./pdfjs-polyfill";
 import { PDFParse } from "pdf-parse";
 
 /**

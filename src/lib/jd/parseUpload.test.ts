@@ -28,6 +28,10 @@ function createPdf(text: string): Buffer {
 }
 
 test("extracts PDF text through the statically imported parser", async () => {
+  assert.ok(Reflect.get(globalThis, "DOMMatrix"));
+  assert.ok(Reflect.get(globalThis, "ImageData"));
+  assert.ok(Reflect.get(globalThis, "Path2D"));
+
   const pdfBytes = Uint8Array.from(createPdf("LinkMe PDF parser deployment smoke test"));
   const file = new File([pdfBytes], "resume.pdf", {
     type: "application/pdf",
