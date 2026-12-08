@@ -1,6 +1,5 @@
 import "server-only";
-import { callGroqJSON } from "@/lib/groq/client";
-import { keywordOnlyAnalysis } from "@/lib/jd/fallback";
+import { callGroqJSON, GroqRequestError } from "@/lib/groq/client";
 import { normalizeJdAnalysisKeywords } from "@/lib/jd/keywords";
 import { SuspiciousJobTextError } from "@/lib/safety/jd-guard";
 import type { JDAnalysis } from "@/lib/types";
@@ -46,9 +45,9 @@ Respond with ONLY a JSON object matching this exact shape, no prose outside the 
   "isRemote": boolean,
   "region": "domestic" | "gulf" | "other-international",  // "domestic" = India, "gulf" = GCC countries (UAE, Saudi Arabia, Qatar, Kuwait, Bahrain, Oman), else "other-international"
   "responsibilities": string[], // concise bullet phrases, 4-10 items
-  "requiredSkills": string[],   // explicitly required hard skills/tools/technologies
-  "preferredSkills": string[],  // "nice to have" / preferred qualifications
-  "atsKeywords": string[],      // 10-25 exact hard-skill/tool/technology/certification/domain-term keywords an ATS would scan for, drawn from the literal text. Never include the company name, location, employment type (e.g. "hybrid", "remote"), or generic phrases - each entry must be a skill or qualification a candidate could actually demonstrate. Keep each entry short (a tool/skill name, not a full clause with qualifiers in parentheses).
+  "requiredSkills": string[],   // explicitly required technical, domain, functional, and interpersonal skills or qualifications
+  "preferredSkills": string[],  // "nice to have" / preferred skills and qualifications
+  "atsKeywords": string[],      // up to 25 exact skills, tools, technologies, certifications, or domain terms explicitly present in the JD; return fewer rather than padding or inferring. Never include the company name, location, employment type (e.g. "hybrid", "remote"), or generic phrases. Keep each entry short (a term, not a full clause with qualifiers in parentheses).
   "yearsExperienceRequired": number | null, // explicit minimum years of experience, null if not stated
   "educationRequirements": string[], // explicit degree or education requirements
   "certificationRequirements": string[], // explicitly required certifications, not preferred ones
@@ -56,27 +55,51 @@ Respond with ONLY a JSON object matching this exact shape, no prose outside the 
   "summary": string             // 2-3 sentence neutral summary of the role, plain punctuation, no em/en dashes
 }`;
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+function isAnalysisResult(value: unknown): value is JDAnalysis & { containsAiInstructions?: boolean } {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const result = value as Record<string, unknown>;
+  return (
+    typeof result.jobTitle === "string" &&
+    typeof result.company === "string" &&
+    typeof result.location === "string" &&
+    typeof result.isRemote === "boolean" &&
+    (result.region === "domestic" || result.region === "gulf" || result.region === "other-international") &&
+    isStringArray(result.responsibilities) &&
+    isStringArray(result.requiredSkills) &&
+    isStringArray(result.preferredSkills) &&
+    isStringArray(result.atsKeywords) &&
+    typeof result.seniorityLevel === "string" &&
+    typeof result.summary === "string" &&
+    (result.yearsExperienceRequired === undefined ||
+      result.yearsExperienceRequired === null ||
+      (typeof result.yearsExperienceRequired === "number" && Number.isFinite(result.yearsExperienceRequired))) &&
+    (result.educationRequirements === undefined || isStringArray(result.educationRequirements)) &&
+    (result.certificationRequirements === undefined || isStringArray(result.certificationRequirements)) &&
+    (result.containsAiInstructions === undefined || typeof result.containsAiInstructions === "boolean")
+  );
+}
+
 export async function analyzeJobDescription(rawText: string): Promise<JDAnalysis> {
   const trimmed = rawText.trim();
   if (trimmed.length < 40) {
     throw new Error("Job description text is too short to analyze.");
   }
 
-  let result: JDAnalysis;
-  try {
-    result = await callGroqJSON<JDAnalysis>({
-      system: SYSTEM_PROMPT,
-      user: trimmed.slice(0, 12000),
-      temperature: 0.1,
-      maxDurationMs: 75_000,
-    });
-  } catch (error) {
-    console.warn("job analysis fell back to keywords only", error instanceof Error ? error.message : error);
-    const basic = keywordOnlyAnalysis(trimmed);
-    result = { ...basic, region: detectRegionFallback(basic.location), yearsExperienceRequired: null };
+  const result = await callGroqJSON<unknown>({
+    system: SYSTEM_PROMPT,
+    user: trimmed.slice(0, 12000),
+    temperature: 0.1,
+    maxDurationMs: 75_000,
+  });
+  if (!isAnalysisResult(result)) {
+    throw new GroqRequestError("Groq returned an incomplete job analysis. Please retry.", []);
   }
 
-  const flags = result as JDAnalysis & { containsAiInstructions?: unknown };
+  const flags = result as JDAnalysis & { containsAiInstructions?: boolean };
   if (flags.containsAiInstructions === true) throw new SuspiciousJobTextError();
   delete flags.containsAiInstructions;
 

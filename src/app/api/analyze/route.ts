@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { analyzeJobDescription } from "@/lib/jd/analyze";
+import { GroqAllKeysExhaustedError, GroqRequestError } from "@/lib/groq/client";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import { getKnowledgeBase, hasKnowledgeBaseTrack, hasResumeContent, updateKnowledgeBase } from "@/lib/knowledge-base";
 import { autoIncludedSkillKeywords, knowledgeBaseCoverage } from "@/lib/matching/claim";
@@ -108,6 +109,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: err.message, refused: "injection" }, { status: 422 });
     }
     const message = err instanceof Error ? err.message : "Could not analyze the job description.";
+    if (err instanceof GroqAllKeysExhaustedError) {
+      return NextResponse.json({ error: message }, { status: 429 });
+    }
+    if (err instanceof GroqRequestError) {
+      return NextResponse.json({ error: message }, { status: 503 });
+    }
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

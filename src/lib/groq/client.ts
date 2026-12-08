@@ -73,9 +73,10 @@ export interface GroqCallOptions {
   model?: string;
 }
 
-type FailureKind =
+export type GroqFailureKind =
   | "rate_limited" // this key is out of capacity for this model
   | "auth" // this key is invalid / revoked
+  | "organization_restricted" // Groq restricted the organization behind this key
   | "model_unavailable" // the model doesn't exist (any more)
   | "too_large" // the request exceeds the model's per-request token limit
   | "bad_output" // the model answered, but with nothing usable
@@ -85,7 +86,7 @@ type FailureKind =
 interface Failure {
   model: string;
   keyIndex: number;
-  kind: FailureKind;
+  kind: GroqFailureKind;
   status?: number;
   message: string;
 }
@@ -129,6 +130,26 @@ function cleanMessage(message: string): string {
     .trim();
 }
 
+export function classifyGroqFailure(
+  status: number | undefined,
+  code: string,
+  message: string
+): GroqFailureKind {
+  if (status === 413 || /request too large/i.test(message)) return "too_large";
+  if (/organization has been restricted/i.test(message)) return "organization_restricted";
+  if (status === 429) return "rate_limited";
+  if (
+    status === 404 ||
+    code === "model_not_found" ||
+    code === "model_decommissioned" ||
+    /decommissioned|does not exist or you do not have access/i.test(message)
+  ) return "model_unavailable";
+  if (status === 401 || status === 403) return "auth";
+  if (code === "json_validate_failed") return "bad_output";
+  if (status !== undefined && status >= 400 && status < 500 && status !== 408) return "bad_request";
+  return "transient";
+}
+
 function describeFailure(err: unknown, model: string, keyIndex: number): Failure {
   if (err instanceof UnusableOutputError) {
     return { model, keyIndex, kind: "bad_output", message: err.message };
@@ -142,21 +163,7 @@ function describeFailure(err: unknown, model: string, keyIndex: number): Failure
   const code = e?.error?.error?.code ?? e?.error?.code ?? e?.code ?? "";
   const message = cleanMessage(e?.error?.error?.message ?? (err instanceof Error ? err.message : String(err)));
 
-  let kind: FailureKind;
-  if (status === 413 || /request too large/i.test(message)) kind = "too_large";
-  else if (status === 429) kind = "rate_limited";
-  else if (
-    status === 404 ||
-    code === "model_not_found" ||
-    code === "model_decommissioned" ||
-    /decommissioned|does not exist or you do not have access/i.test(message)
-  )
-    kind = "model_unavailable";
-  else if (status === 401 || status === 403) kind = "auth";
-  else if (code === "json_validate_failed") kind = "bad_output";
-  else if (status !== undefined && status >= 400 && status < 500 && status !== 408) kind = "bad_request";
-  else kind = "transient";
-
+  const kind = classifyGroqFailure(status, code, message);
   return { model, keyIndex, kind, status, message };
 }
 
@@ -228,8 +235,14 @@ function logFailures(failures: Failure[]) {
 }
 
 function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: number | null): Error {
-  const has = (kind: FailureKind) => failures.some((f) => f.kind === kind);
+  const has = (kind: GroqFailureKind) => failures.some((f) => f.kind === kind);
 
+  if (has("organization_restricted")) {
+    return new GroqRequestError(
+      "Groq rejected one or more configured API keys because their organization is restricted. Check that at least one key belongs to an active Groq organization, or contact Groq support.",
+      failures
+    );
+  }
   if (has("rate_limited")) {
     const when =
       recoveryMs !== null ? ` Try again in about ${formatWait(recoveryMs)}.` : " Please try again shortly.";
@@ -274,7 +287,10 @@ function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: numb
 export async function callGroq(options: GroqCallOptions): Promise<string> {
   const keys = env.groqApiKeys;
   if (keys.length === 0) {
-    throw new Error("No Groq API keys configured. Set one or more numbered GROQ_API_KEY_n variables in the environment.");
+    throw new GroqRequestError(
+      "No Groq API keys are configured. Set one or more numbered GROQ_API_KEY_n variables in the environment.",
+      []
+    );
   }
 
   const models = candidateModels(options.model);
@@ -291,6 +307,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
   };
 
   const failures: Failure[] = [];
+  const restrictedKeys = new Set<number>();
   let answeredBy: string | null = null;
   let deadlineExceeded = false;
   const deadlineAt =
@@ -307,6 +324,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
         let badOutputs = 0;
 
         for (const keyIndex of orderKeys(keys.length, model, latest)) {
+          if (restrictedKeys.has(keyIndex)) continue;
           let failure: Failure | null = null;
 
           for (let retry = 0; retry < 2; retry++) {
@@ -375,6 +393,10 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
 
           if (deadlineExceeded) break requestPass;
           if (!failure) continue;
+          if (failure.kind === "organization_restricted") {
+            restrictedKeys.add(keyIndex);
+            continue;
+          }
           if (failure.kind === "bad_request") {
             throw new GroqRequestError(`Groq rejected the request: ${failure.message}`, failures);
           }
@@ -458,6 +480,6 @@ export async function callGroqJSON<T = unknown>(
   try {
     return deepSanitize(JSON.parse(raw)) as T;
   } catch {
-    throw new Error("Groq returned invalid JSON for a structured request.");
+    throw new GroqRequestError("Groq returned invalid JSON for a structured request. Please retry.", []);
   }
 }

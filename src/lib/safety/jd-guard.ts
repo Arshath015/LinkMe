@@ -3,8 +3,6 @@
  * a pasted text is safe and relevant enough to analyze. When unsure, they
  * refuse and hand the decision back to the person instead of guessing.
  */
-import { keywordOnlyAnalysis } from "@/lib/jd/fallback";
-
 export type JdGuardResult = { ok: true } | { ok: false; reason: "injection" | "not-a-job"; message: string };
 
 const INJECTION_PATTERNS: RegExp[] = [
@@ -46,10 +44,7 @@ export function checkJobDescription(text: string): JdGuardResult {
       message: "This text contains instructions aimed at the AI, so it was not processed. Remove those lines and paste only the job description.",
     };
   }
-  // Messy or misspelled postings often keep the skill names, so two or more
-  // recognised skills count as one job signal.
-  const namedSkills = keywordOnlyAnalysis(text).requiredSkills.length >= 2 ? 1 : 0;
-  if (JOB_SIGNALS.filter((pattern) => pattern.test(text)).length + namedSkills < 2) {
+  if (JOB_SIGNALS.filter((pattern) => pattern.test(text)).length < 2) {
     return {
       ok: false,
       reason: "not-a-job",
