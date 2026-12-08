@@ -260,6 +260,10 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
   return <Label className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{children}</Label>;
 }
 
+function isKeywordFallback(analysis: JDAnalysis | null | undefined): boolean {
+  return analysis?.summary.startsWith("Basic keyword analysis:") ?? false;
+}
+
 function RequirementEvidence({ evidence }: { evidence: KnowledgeBaseEvidence[] }) {
   if (evidence.length === 0) {
     return <p className="mt-1 text-xs text-muted-foreground">No supporting Knowledge Base evidence found.</p>;
@@ -972,7 +976,11 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
         <CardHeader>
           <div className="flex items-start justify-between gap-3">
             <div>
-              <CardTitle className="text-base">ATS alignment</CardTitle>
+              <CardTitle className="text-base">
+                {isKeywordFallback(showAnalysis ? analysis?.jdAnalysis : record?.jdAnalysis)
+                  ? "Keyword coverage (basic analysis)"
+                  : "ATS alignment"}
+              </CardTitle>
               <CardDescription>
                 {analysis && showAnalysis
                   ? `${analysis.covered.length} supported, ${analysis.weak.length} skills-only, ${analysis.missing.length} not found`
@@ -1019,10 +1027,17 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                 );
                 const percentage = total === 0 ? 100 : Math.round((included.size / total) * 100);
                 return (
-                  <div className="generator-score-line">
-                    <Progress value={percentage} />
-                    <strong>{percentage}%</strong>
-                  </div>
+                  <>
+                    <div className="generator-score-line">
+                      <Progress value={percentage} />
+                      <strong>{percentage}%</strong>
+                    </div>
+                    {isKeywordFallback(analysis.jdAnalysis) && (
+                      <p className="text-xs text-muted-foreground" role="status">
+                        AI analysis was unavailable. This limited keyword-only score may miss requirements; verify it against the full job description.
+                      </p>
+                    )}
+                  </>
                 );
               })()}
               <div>
@@ -1088,6 +1103,11 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                 <Progress value={record.atsScore} />
                 <strong>{record.atsScore}%</strong>
               </div>
+              {isKeywordFallback(record.jdAnalysis) && (
+                <p className="text-xs text-muted-foreground" role="status">
+                  AI analysis was unavailable. This limited keyword-only score may miss requirements; verify it against the full job description.
+                </p>
+              )}
               {(() => {
                 const all = uniqueJdKeywords([...record.jdAnalysis.requiredSkills, ...record.jdAnalysis.atsKeywords]);
                 const missing = new Set(record.missingKeywords.map(canonicalJdKeywordKey));

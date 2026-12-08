@@ -9,3 +9,21 @@ test("finds only skills literally named in the text", () => {
   assert.equal(result.requiredSkills.includes("Tableau"), false);
   assert.equal(keywordOnlyAnalysis("JavaScript developer").requiredSkills.includes("Java"), false);
 });
+
+test("uses an explicit mandatory skills list instead of unrelated resume vocabulary", () => {
+  const result = keywordOnlyAnalysis(`Engineer - Cloud & Infra Management
+Cloud Knowledge: Microsoft Azure.
+Communication Skills: Excellent verbal and written communication.
+Skills
+Mandatory Skills : Customer Support, Issue Resolution, Azure Cloud Assistance, Escalation Management, Client Satisfaction`);
+
+  assert.deepEqual(result.requiredSkills, [
+    "Customer Support",
+    "Issue Resolution",
+    "Azure Cloud Assistance",
+    "Escalation Management",
+    "Client Satisfaction",
+  ]);
+  assert.deepEqual(result.atsKeywords, result.requiredSkills);
+  assert.equal(result.requiredSkills.includes("Excel"), false);
+});

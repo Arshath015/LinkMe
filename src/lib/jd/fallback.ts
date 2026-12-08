@@ -16,10 +16,18 @@ function mentions(text: string, term: string): boolean {
   return new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9+#])`, "i").test(text);
 }
 
+function extractMandatorySkills(text: string): string[] {
+  return [...text.matchAll(/^\s*mandatory\s+skills?\s*:\s*(.+?)\s*$/gim)]
+    .flatMap(([, skills]) => skills.split(/\s*[,;|]\s*/))
+    .map((skill) => skill.replace(/^[*-]\s*/, "").replace(/[.;]+$/, "").trim())
+    .filter(Boolean);
+}
+
 export function keywordOnlyAnalysis(
   text: string
 ): Omit<JDAnalysis, "region" | "yearsExperienceRequired"> {
-  const found = LEXICON.filter((term) => mentions(text, term));
+  const found = extractMandatorySkills(text);
+  const keywords = found.length ? found : LEXICON.filter((term) => mentions(text, term));
   const firstLine = text.split(/[\n.]/)[0]?.split(",")[0]?.trim() ?? "";
   return {
     jobTitle: firstLine.slice(0, 80),
@@ -27,11 +35,11 @@ export function keywordOnlyAnalysis(
     location: /\b(dubai|abu dhabi|sharjah|riyadh|doha|bangalore|bengaluru|chennai|remote)\b/i.exec(text)?.[0] ?? "",
     isRemote: /\bremote\b/i.test(text),
     responsibilities: [],
-    requiredSkills: found,
+    requiredSkills: keywords,
     preferredSkills: [],
-    atsKeywords: found,
+    atsKeywords: keywords,
     seniorityLevel: "",
-    summary: "Basic keyword analysis: the AI service was unavailable, so review these results carefully.",
+    summary: "Basic keyword analysis: the AI service was unavailable. Extracted keywords may be incomplete; verify them against the full job description.",
     educationRequirements: [],
     certificationRequirements: [],
   };
