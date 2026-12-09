@@ -26,6 +26,7 @@ import {
 import { cn } from "@/lib/utils";
 import { canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
 import {
+  hasValidClaimPlacement,
   hasValidExperienceProjectSelection,
   projectsForExperience,
 } from "@/lib/knowledge-base/project-links";
@@ -182,6 +183,17 @@ export function KeywordClaimer({
     );
   }
 
+  function canSubmitSelection(): boolean {
+    return Boolean(kb) && chosen.length > 0 && chosen.every((keyword) =>
+      hasValidClaimPlacement(
+        kb?.projects ?? [],
+        placements[keyword],
+        projectMappings[keyword] ?? {},
+        hasKnowledgeBaseEvidence(keyword)
+      )
+    );
+  }
+
   function missingProjectSelectionLabels(keyword: string): string[] {
     return experienceIdsForPlacement(placements[keyword] ?? "")
       .filter((experienceId) => {
@@ -265,19 +277,7 @@ export function KeywordClaimer({
   }
 
   async function save() {
-    if (
-      chosen.length === 0 ||
-      chosen.some(
-        (keyword) =>
-          !hasKnowledgeBaseEvidence(keyword) &&
-          (!placements[keyword] ||
-            experienceIdsForPlacement(placements[keyword]).some(
-              (experienceId) => !hasValidProjectSelection(keyword, experienceId)
-            ))
-      )
-    ) {
-      return;
-    }
+    if (!canSubmitSelection()) return;
     const claims = chosen.flatMap((keyword) => {
       if (hasKnowledgeBaseEvidence(keyword)) {
         return [{ keyword, target: { type: "general" as const }, note: notes[keyword]?.trim() || undefined }];
@@ -719,17 +719,7 @@ export function KeywordClaimer({
             <Button
               size="sm"
               onClick={save}
-              disabled={
-                saving ||
-                !kb ||
-                chosen.some(
-                  (keyword) =>
-                    !placements[keyword] ||
-                    experienceIdsForPlacement(placements[keyword] ?? "").some(
-                      (experienceId) => !hasValidProjectSelection(keyword, experienceId)
-                    )
-                )
-              }
+              disabled={saving || !canSubmitSelection()}
             >
               {saving ? "Saving..." : "Confirm and incorporate"}
             </Button>

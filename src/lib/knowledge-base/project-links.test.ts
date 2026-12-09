@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { getSeedKnowledgeBase } from "@/lib/knowledge-base";
 import {
   filterKnowledgeBaseProjects,
+  hasValidClaimPlacement,
   hasValidExperienceProjectSelection,
   experienceIdsForCompany,
   normalizeKnowledgeBaseEntries,
@@ -84,6 +85,28 @@ test("allows direct experience evidence when no projects are linked, but validat
       [{ ...project, experienceIds: [experience.id] }],
       experience.id,
       [project.id]
+    ),
+    true
+  );
+});
+
+test("allows evidence-backed claims without placements while validating project-backed claims", () => {
+  const kb = structuredClone(getSeedKnowledgeBase());
+  const [experience] = kb.experience;
+  const [project] = kb.projects;
+  assert.ok(experience);
+  assert.ok(project);
+  const linkedProjects = [{ ...project, experienceIds: [experience.id] }];
+
+  assert.equal(hasValidClaimPlacement(linkedProjects, undefined, {}, true), true);
+  assert.equal(hasValidClaimPlacement(linkedProjects, undefined, {}, false), false);
+  assert.equal(hasValidClaimPlacement(linkedProjects, `e|${experience.id}`, {}, false), false);
+  assert.equal(
+    hasValidClaimPlacement(
+      linkedProjects,
+      `e|${experience.id}`,
+      { [experience.id]: [project.id] },
+      false
     ),
     true
   );
