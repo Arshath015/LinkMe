@@ -110,8 +110,8 @@ export function partitionClaimEvidence(
 }
 
 /**
- * Finds exact or equivalent evidence in the selected knowledge-base placement.
- * The caller requires a candidate clarification when this returns unsupported.
+ * Finds direct evidence in the placement, with a related-source fallback for Skills claims.
+ * The caller requires a candidate clarification when neither source type supports the claim.
  */
 export function findClaimEvidence(kb: KnowledgeBase, keyword: string, target: ClaimTarget): ClaimEvidence {
   kb = visibleKnowledgeBase(kb);
@@ -182,6 +182,17 @@ export function findClaimEvidence(kb: KnowledgeBase, keyword: string, target: Cl
   if (educationMaySupportKeyword(keyword) && educationEvidence) {
     return { supported: true, evidence: educationEvidence };
   }
+
+  const relatedEvidence = findKnowledgeBaseEvidence(kb, keyword).filter(
+    (item) => item.strength === "related" && (item.sourceType !== "education" || educationMaySupportKeyword(keyword))
+  );
+  if (relatedEvidence.length > 0) {
+    return {
+      supported: true,
+      evidence: relatedEvidence.map((item) => `${item.sourceLabel}: ${item.text}`).join("\n"),
+    };
+  }
+
   return { supported: false, evidence: "" };
 }
 

@@ -226,7 +226,7 @@ test("uses existing Knowledge Base evidence in Skills without changing experienc
   assert.deepEqual(kb.skills[0].items, ["Microsoft Azure"]);
 });
 
-test("requires a factual note when a Knowledge Base source does not directly support a Skills claim", () => {
+test("requires a factual note when a Skills claim has no supporting source", () => {
   const claim = {
     keyword: "ETL pipeline development",
     target: { type: "general" as const },
@@ -244,6 +244,38 @@ test("requires a factual note when a Knowledge Base source does not directly sup
   );
   assert.deepEqual(supported.needsContext, []);
   assert.equal(supported.readyToApply.length, 1);
+});
+
+test("accepts user-confirmed Skills claims backed by related Knowledge Base sources", () => {
+  const kb = createEmptyKnowledgeBase();
+  kb.projects = [
+    {
+      id: "full-stack-project",
+      name: "Web application",
+      experienceIds: [],
+      stack: ["React", "Node.js"],
+      tags: [],
+      text: "Developed full-stack applications using React and Node.js.",
+      variants: [],
+    },
+    {
+      id: "etl-project",
+      name: "Data pipeline",
+      experienceIds: [],
+      stack: ["Python"],
+      tags: [],
+      text: "Developed an ETL pipeline for data processing.",
+      variants: [],
+    },
+  ];
+
+  for (const keyword of ["Full-stack programming", "ETL pipeline development"]) {
+    const evidence = findClaimEvidence(kb, keyword, { type: "general" });
+    assert.equal(evidence.supported, true, `${keyword} should accept its related source after confirmation`);
+    assert.match(evidence.evidence, /Web application|Data pipeline/);
+  }
+
+  assert.equal(findClaimEvidence(createEmptyKnowledgeBase(), "ETL pipeline development", { type: "general" }).supported, false);
 });
 
 test("ATS scoring counts acronym and expanded-form aliases only once", () => {
