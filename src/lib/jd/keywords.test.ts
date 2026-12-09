@@ -99,13 +99,27 @@ test("keeps only listed transferable skills for automatic inclusion and excludes
     isRemote: false,
     region: "domestic",
     responsibilities: [],
-    requiredSkills: ["Verbal and written communication", "Troubleshooting", "Shift flexibility"],
+    requiredSkills: [
+      "Verbal and written communication",
+      "Cloud Technical Support",
+      "Technical Support",
+      "IT helpdesk",
+      "Communication Skills",
+      "Troubleshooting",
+      "Rotational Shifts",
+      "Night Shifts",
+    ],
     preferredSkills: [],
-    atsKeywords: ["Technical support"],
+    atsKeywords: ["Technical support", "Shift flexibility"],
     autoIncludedSkills: [
       "Verbal and written communication",
+      "Cloud Technical Support",
+      "Technical Support",
+      "IT helpdesk",
+      "Communication Skills",
       "Troubleshooting",
-      "Technical support",
+      "Rotational Shifts",
+      "Night Shifts",
       "Shift flexibility",
       "Excel",
     ],
@@ -115,7 +129,10 @@ test("keeps only listed transferable skills for automatic inclusion and excludes
 
   assert.deepEqual(normalizeJdAnalysisKeywords(analysis).autoIncludedSkills, [
     "Verbal and written communication",
+    "Cloud Technical Support",
+    "Technical Support",
+    "IT helpdesk",
+    "Communication Skills",
     "Troubleshooting",
-    "Technical support",
   ]);
 });
