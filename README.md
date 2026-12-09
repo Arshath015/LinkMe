@@ -37,8 +37,11 @@ cover-letter files.
   partial terms count as ATS-supported and are added to Key Skills automatically;
   they do not enter a manual evidence-review or placement step. Only terms with
   no supporting saved history remain in the missing-keyword confirmation flow.
-  Candidate evidence is scanned in bounded batches, and Groq token-limit
-  rejections retry with smaller response budgets before analysis fails.
+  Candidate evidence is scanned in bounded 6,000-character batches. If a
+  response omits or fails validation for a keyword, only unresolved keywords
+  are retried, then retried individually; analysis fails explicitly rather than
+  treating an incomplete scan as missing evidence. Groq token-limit rejections
+  retry with smaller response budgets before analysis fails.
   "Not documented" means absent from the saved Knowledge Base, not proof about
   facts the candidate has not entered. The comparison uses visible career facts,
   not profile contact details, passport information, or photos; quoted matches

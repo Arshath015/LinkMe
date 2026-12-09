@@ -133,36 +133,52 @@ function chunkKeywords(keywords: string[], size: number): string[][] {
   return batches;
 }
 
+async function completeAssessments(
+  keywords: string[],
+  facts: CandidateKnowledgeFact[],
+  request: (targetKeywords: string[], retry: boolean) => Promise<unknown>
+) {
+  const assessmentsByKey = validAssessmentMap(await request(keywords, false), keywords, facts);
+  let unresolvedKeywords = keywords.filter((keyword) => !assessmentsByKey.has(keyword));
+  if (unresolvedKeywords.length > 0) {
+    const retry = await request(unresolvedKeywords, true);
+    for (const [keyword, assessment] of validAssessmentMap(retry, unresolvedKeywords, facts)) {
+      assessmentsByKey.set(keyword, assessment);
+    }
+    unresolvedKeywords = unresolvedKeywords.filter((keyword) => !assessmentsByKey.has(keyword));
+  }
+  for (const keyword of unresolvedKeywords) {
+    const retry = await request([keyword], true);
+    for (const [resolvedKeyword, assessment] of validAssessmentMap(retry, [keyword], facts)) {
+      assessmentsByKey.set(resolvedKeyword, assessment);
+    }
+  }
+  return assessmentsByKey;
+}
+
 async function assessFactBatch(
   keywords: string[],
   batch: CandidateKnowledgeFact[]
 ) {
-  const input = JSON.stringify({ keywords, candidateKnowledgeBaseFacts: batch });
-  const response = await callGroqJSON<unknown>({
-    system: CANDIDATE_FACT_BATCH_PROMPT,
-    user: input,
-    temperature: 0.1,
-    maxDurationMs: 75_000,
-  });
-  const assessmentsByKey = validAssessmentMap(response, keywords, batch);
-  const unresolvedKeywords = keywords.filter((keyword) => !assessmentsByKey.has(keyword));
-  if (unresolvedKeywords.length > 0) {
-    const retry = await callGroqJSON<unknown>({
-      system: `${CANDIDATE_FACT_BATCH_PROMPT}\nReturn one complete, evidence-valid assessment for every keyword in this reduced list. Do not include any other keywords.`,
-      user: JSON.stringify({
-        keywords: unresolvedKeywords,
-        candidateKnowledgeBaseFacts: batch,
-      }),
-      temperature: 0,
-      maxDurationMs: 75_000,
-    });
-    for (const [keyword, assessment] of validAssessmentMap(retry, unresolvedKeywords, batch)) {
-      assessmentsByKey.set(keyword, assessment);
-    }
-  }
+  const assessmentsByKey = await completeAssessments(
+    keywords,
+    batch,
+    (targetKeywords, retry) =>
+      callGroqJSON<unknown>({
+        system: retry
+          ? `${CANDIDATE_FACT_BATCH_PROMPT}\nReturn one complete, evidence-valid assessment for every keyword in this reduced list. Do not include any other keywords.`
+          : CANDIDATE_FACT_BATCH_PROMPT,
+        user: JSON.stringify({
+          keywords: targetKeywords,
+          candidateKnowledgeBaseFacts: batch,
+        }),
+        temperature: retry ? 0 : 0.1,
+        maxDurationMs: 75_000,
+      })
+  );
   if (keywords.some((keyword) => !assessmentsByKey.has(keyword))) {
     throw new GroqRequestError(
-      "The AI could not complete a reliable scan of all saved career evidence. Please retry the analysis.",
+      "The AI could not verify every keyword against all saved career evidence. Nothing was marked missing from an incomplete scan; please retry.",
       []
     );
   }
@@ -290,25 +306,19 @@ export async function analyzeJobDescription(rawText: string, knowledgeBase: Know
 
   const assessmentsByKey = new Map<string, CandidateKeywordAssessment>();
   for (const keywordBatch of keywordBatches) {
-    const classification = await callGroqJSON<unknown>({
-      system: classificationSystem,
-      user: inputForKeywords(keywordBatch),
-      temperature: 0.1,
-      maxDurationMs: 75_000,
-    });
-    const batchAssessments = validAssessmentMap(classification, keywordBatch, facts);
-    const unresolvedKeywords = keywordBatch.filter((keyword) => !batchAssessments.has(keyword));
-    if (unresolvedKeywords.length > 0) {
-      const retry = await callGroqJSON<unknown>({
-        system: `${classificationSystem}\nReturn one complete, evidence-valid assessment for every keyword in this reduced list. Do not include any other keywords.`,
-        user: inputForKeywords(unresolvedKeywords),
-        temperature: 0,
-        maxDurationMs: 75_000,
-      });
-      for (const [keyword, assessment] of validAssessmentMap(retry, unresolvedKeywords, facts)) {
-        batchAssessments.set(keyword, assessment);
-      }
-    }
+    const batchAssessments = await completeAssessments(
+      keywordBatch,
+      facts,
+      (targetKeywords, retry) =>
+        callGroqJSON<unknown>({
+          system: retry
+            ? `${classificationSystem}\nReturn one complete, evidence-valid assessment for every keyword in this reduced list. Do not include any other keywords.`
+            : classificationSystem,
+          user: inputForKeywords(targetKeywords),
+          temperature: retry ? 0 : 0.1,
+          maxDurationMs: 75_000,
+        })
+    );
     for (const [keyword, assessment] of batchAssessments) {
       assessmentsByKey.set(keyword, assessment);
     }
