@@ -4,7 +4,16 @@ import { readApi, errorText } from "@/lib/clientError";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ChevronDown, FileText, LoaderCircle, Plus, SlidersHorizontal, Trash2 } from "lucide-react";
+import {
+  ChevronDown,
+  FileText,
+  LoaderCircle,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -383,6 +392,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
   // Editor fields changed by "Apply to resume", highlighted until saved.
   const [changedFields, setChangedFields] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<"resume" | "cover-letter">("resume");
+  const [workspaceSidebarCollapsed, setWorkspaceSidebarCollapsed] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const jdTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -589,6 +599,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
     setSelectedEvidenceKeys([]);
     setChangedFields(new Set());
     setActiveTab("resume");
+    setWorkspaceSidebarCollapsed(false);
     resetAnalysis();
     refreshPreview();
     window.history.replaceState(null, "", window.location.pathname);
@@ -1328,8 +1339,12 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
       <WorkspaceNavigation activePage="generator" />
       <div className="workspace-main">
         <main className="workspace-page-body generator-page-body">
-          <div className="generator-grid">
-            <aside id="resume-builder" className="generator-build-panel">
+          <div className={`generator-grid${workspaceSidebarCollapsed ? " is-sidebar-collapsed" : ""}`}>
+            <aside
+              id="resume-builder"
+              className={`generator-build-panel${workspaceSidebarCollapsed ? " is-collapsed" : ""}`}
+              aria-label="Resume workspace"
+            >
               <div className="generator-panel-heading">
                 <div className="generator-panel-title">
                   <SlidersHorizontal aria-hidden="true" />
@@ -1338,6 +1353,20 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                     <p>Choose a section to continue.</p>
                   </div>
                 </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="generator-sidebar-collapse"
+                  aria-label={workspaceSidebarCollapsed ? "Expand resume workspace" : "Collapse resume workspace"}
+                  aria-expanded={!workspaceSidebarCollapsed}
+                  title={workspaceSidebarCollapsed ? "Expand resume workspace" : "Collapse resume workspace"}
+                  onClick={() => setWorkspaceSidebarCollapsed((collapsed) => !collapsed)}
+                >
+                  {workspaceSidebarCollapsed
+                    ? <PanelRightOpen aria-hidden="true" />
+                    : <PanelRightClose aria-hidden="true" />}
+                </Button>
                 <Button
                   type="button"
                   variant="outline"
