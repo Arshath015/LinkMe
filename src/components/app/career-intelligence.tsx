@@ -693,43 +693,66 @@ export function CareerIntelligence() {
       </div>
 
       <Dialog open={unaddedResumesOpen} onOpenChange={setUnaddedResumesOpen}>
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
-          <DialogHeader>
-            <DialogTitle>
-              {unaddedResumeOptions.length} resume{unaddedResumeOptions.length === 1 ? "" : "s"} not added
-            </DialogTitle>
-            <DialogDescription>
-              Choose a saved resume version to start an application entry. Versions already linked to an application are excluded from this list.
+        <DialogContent className="flex max-h-[85vh] min-w-0 flex-col overflow-hidden p-0 sm:max-w-2xl">
+          <DialogHeader className="min-w-0 border-b border-border/60 px-5 pb-4 pr-12 pt-5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <DialogTitle className="text-lg leading-6">Choose a resume version</DialogTitle>
+              <Badge variant="outline" className="font-normal">
+                {unaddedResumeOptions.length} available
+              </Badge>
+            </div>
+            <DialogDescription className="max-w-2xl leading-relaxed">
+              Select the exact version you want to use. It will be preselected in a new application; versions already linked are hidden.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-2">
+          <div
+            role="list"
+            aria-label="Saved resume versions not linked to applications"
+            className="min-h-0 min-w-0 flex-1 space-y-3 overflow-y-auto px-5 py-4"
+          >
             {unaddedResumeOptions.map((option) => (
               <div
                 key={careerResumeKey(option)}
-                className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+                role="listitem"
+                className="flex min-w-0 flex-col gap-3 rounded-xl border border-border/70 bg-card/60 p-4 transition-colors hover:border-primary/40 hover:bg-muted/20 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-medium">
-                    {option.jobTitle || "Untitled role"}{option.company ? ` · ${option.company}` : ""}
+                <div className="min-w-0 flex-1">
+                  <p className="break-words text-sm font-semibold leading-5">
+                    {option.jobTitle || "Untitled role"}
                   </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    v{option.versionNumber} · {trackLabel(option.track)} · {option.format === "gulf" ? "Abroad / Gulf" : "Domestic"} · ATS {option.atsScore}% · Saved {displayDateTime(option.savedAt)}
-                    {option.current ? " · Current version" : ""}
+                  {option.company && (
+                    <p className="mt-0.5 break-words text-sm text-muted-foreground">{option.company}</p>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Badge variant="secondary" className="font-normal">v{option.versionNumber}</Badge>
+                    <Badge variant="outline" className="font-normal">{trackLabel(option.track)}</Badge>
+                    <Badge variant="outline" className="font-normal">
+                      {option.format === "gulf" ? "Abroad / Gulf" : "Domestic"}
+                    </Badge>
+                    <Badge variant="outline" className="font-normal">ATS {option.atsScore}%</Badge>
+                    {option.current && <Badge className="font-normal">Current</Badge>}
+                  </div>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Saved {displayDateTime(option.savedAt)}
                   </p>
                 </div>
                 <Button
                   type="button"
                   size="sm"
-                  className="shrink-0"
+                  className="w-full shrink-0 sm:w-auto"
+                  aria-label={`Start an application with version ${option.versionNumber} of ${option.jobTitle || "untitled role"}${option.company ? ` at ${option.company}` : ""}`}
                   onClick={() => openCreateForm(option)}
                 >
                   <Plus aria-hidden="true" />
-                  Add application
+                  Start application
                 </Button>
               </div>
             ))}
           </div>
-          <DialogFooter>
+          <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center justify-between gap-3 border-border/60 px-5 py-3">
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+              Choosing a version opens the application form with it selected.
+            </p>
             <Button type="button" variant="outline" onClick={() => setUnaddedResumesOpen(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>

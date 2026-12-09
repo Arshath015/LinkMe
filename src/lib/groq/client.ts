@@ -239,7 +239,7 @@ function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: numb
 
   if (has("organization_restricted")) {
     return new GroqRequestError(
-      "Groq rejected one or more configured API keys because their organization is restricted. Check that at least one key belongs to an active Groq organization, or contact Groq support.",
+      "Groq restricted the organization behind one or more configured API keys. This is not caused by your job description. Use a key from an active organization or contact Groq Support.",
       failures
     );
   }
