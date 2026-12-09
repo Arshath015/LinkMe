@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAccountPreferences } from "@/lib/account-preferences";
 import { runGenerationPipeline } from "@/lib/pipeline/generate";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import { getKnowledgeBase, hasKnowledgeBaseTrack, hasResumeContent } from "@/lib/knowledge-base";
@@ -81,7 +80,6 @@ export async function POST(req: NextRequest) {
     const jdFile = form.get("jdFile");
     const additionalInfo = form.get("additionalInfo");
     const wantsCoverLetter = form.get("generateCoverLetter") === "true";
-    const accountPreferences = await getAccountPreferences(account.dataScope);
 
     // Optional, from the "check ATS alignment" step: the analysis already
     // made for this job, and the keywords the candidate confirmed.
@@ -134,7 +132,6 @@ export async function POST(req: NextRequest) {
       generateCoverLetter: wantsCoverLetter,
       jdAnalysis: jdAnalysis ?? undefined,
       confirmedKeywords,
-      autoIncludeTransferableSkills: accountPreferences.autoIncludeTransferableSkills,
       dataScope: account.dataScope,
     });
 
