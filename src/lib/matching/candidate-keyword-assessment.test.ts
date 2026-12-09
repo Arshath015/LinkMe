@@ -4,7 +4,12 @@ import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
 import {
   candidateKnowledgeFactBatches,
   candidateKnowledgeFacts,
+  buildCandidateKeywordBundles,
+  MAX_CANDIDATE_BUNDLE_BYTES,
+  MAX_CANDIDATE_FACTS_PER_KEYWORD,
   MAX_CANDIDATE_FACT_BATCH_CHARS,
+  retrieveKeywordFactCandidates,
+  resolveFactIdAssessments,
   validateCandidateKeywordAssessments,
 } from "@/lib/matching/candidate-keyword-assessment";
 
@@ -158,4 +163,66 @@ test("rejects incomplete or unsupported model assessments instead of guessing", 
     validateCandidateKeywordAssessments(forgedQuote, expectedKeywords, facts),
     null
   );
+});
+
+test("retrieves only the top five relevant facts and packs deduplicated excerpts within the input budget", () => {
+  const facts = Array.from({ length: 250 }, (_, index) => ({
+    sourceId: `project:${index}`,
+    sourceType: "project" as const,
+    sourceLabel: "Project",
+    text: index === 249
+      ? "Built Python automation for production reporting."
+      : `Archived project note ${index}.`,
+  }));
+  const sets = retrieveKeywordFactCandidates(["Python"], facts);
+  const bundles = buildCandidateKeywordBundles(sets, "bounded system prompt");
+
+  assert.equal(sets[0].candidates.length, 1);
+  assert.equal(sets[0].candidates[0].fact.sourceId, "project:249");
+  assert.ok(sets[0].candidates.length <= MAX_CANDIDATE_FACTS_PER_KEYWORD);
+  assert.equal(bundles.length, 1);
+  assert.ok(
+    new TextEncoder().encode(`bounded system prompt${bundles[0].user}`).byteLength <=
+      MAX_CANDIDATE_BUNDLE_BYTES
+  );
+  const payload = JSON.parse(bundles[0].user) as {
+    candidateFacts: { factId: string; excerpts: string[] }[];
+  };
+  assert.equal(payload.candidateFacts.length, 1);
+  assert.equal(payload.candidateFacts[0].excerpts[0], facts[249].text);
+});
+
+test("rejects unknown fact IDs and missing keyword output without scheduling retries", () => {
+  const facts = [
+    {
+      sourceId: "skill:python",
+      sourceType: "skill" as const,
+      sourceLabel: "Skills",
+      text: "Python automation",
+    },
+    {
+      sourceId: "skill:rag",
+      sourceType: "skill" as const,
+      sourceLabel: "Skills",
+      text: "Retrieval augmented generation",
+    },
+  ];
+  const sets = retrieveKeywordFactCandidates(["Python", "RAG"], facts);
+  const resolution = resolveFactIdAssessments(
+    {
+      assessments: [{
+        keyword: "Python",
+        status: "have",
+        reason: "A matching skill is documented.",
+        factIds: ["skill:unknown"],
+      }],
+    },
+    sets
+  );
+
+  assert.deepEqual(resolution.resolved, []);
+  assert.deepEqual([...resolution.unresolved], [
+    ["Python", "INVALID_CITATION"],
+    ["RAG", "INCOMPLETE_OUTPUT"],
+  ]);
 });

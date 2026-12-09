@@ -1,5 +1,7 @@
 import type { CandidateKeywordAssessment, JDAnalysis } from "@/lib/types";
 
+export const MAX_JD_ALIGNMENT_KEYWORDS = 30;
+
 function aliasText(keyword: string): string {
   return keyword
     .toLowerCase()
@@ -7,6 +9,85 @@ function aliasText(keyword: string): string {
     .replace(/[^a-z0-9]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+const MATCH_SYNONYM_GROUPS = [
+  ["large language models", "large language model", "llms", "llm"],
+  ["generative artificial intelligence", "generative ai", "gen ai", "genai"],
+  ["retrieval augmented generation", "retrieval augmentation generation", "rag"],
+  ["natural language processing", "nlp"],
+  ["machine learning", "ml"],
+  ["artificial intelligence", "ai"],
+  ["application programming interface", "application programming interfaces", "apis", "api"],
+  ["amazon web services", "aws"],
+  ["google cloud platform", "gcp"],
+  ["microsoft azure", "azure"],
+  ["kubernetes", "k8s"],
+  ["continuous integration continuous delivery", "continuous integration and continuous delivery", "ci cd"],
+  ["fine tuning", "model adaptation", "model tuning"],
+  ["vector database", "vector databases", "vector store", "vector stores"],
+];
+
+const MATCH_STOP_WORDS = new Set(["a", "an", "and", "for", "in", "of", "or", "the", "to", "with"]);
+
+function normalizedMatchText(value: string): string {
+  return value
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/c\+\+/g, " c plus plus ")
+    .replace(/c#/g, " c sharp ")
+    .replace(/\.net/g, " dot net ")
+    .replace(/[‐‑‒–—―]/g, "-")
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stemMatchToken(token: string): string {
+  if (token.length > 6 && token.endsWith("ing")) return token.slice(0, -3);
+  if (token.length > 5 && token.endsWith("ied")) return `${token.slice(0, -3)}y`;
+  if (token.length > 5 && token.endsWith("ed")) return token.slice(0, -2);
+  if (token.length > 5 && token.endsWith("es") && !token.endsWith("ses")) return token.slice(0, -2);
+  if (token.length > 4 && token.endsWith("s") && !token.endsWith("ss")) return token.slice(0, -1);
+  return token;
+}
+
+function matchFeatures(value: string): Set<string> {
+  let expanded = ` ${normalizedMatchText(value)} `;
+  const features = new Set<string>();
+  const groups = MATCH_SYNONYM_GROUPS
+    .map((phrases, index) => ({ phrases, index }))
+    .sort((a, b) => Math.max(...b.phrases.map((phrase) => phrase.length)) -
+      Math.max(...a.phrases.map((phrase) => phrase.length)));
+
+  for (const { phrases, index } of groups) {
+    let matched = false;
+    for (const phrase of phrases) {
+      const normalized = normalizedMatchText(phrase);
+      const needle = ` ${normalized} `;
+      if (expanded.includes(needle)) {
+        expanded = expanded.split(needle).join(` syn${index} `);
+        matched = true;
+      }
+    }
+    if (matched) features.add(`syn${index}`);
+  }
+
+  for (const rawToken of expanded.trim().split(/\s+/)) {
+    if (!rawToken || /^syn\d+$/.test(rawToken)) continue;
+    const token = stemMatchToken(rawToken);
+    if (!MATCH_STOP_WORDS.has(token)) features.add(token);
+  }
+  return features;
+}
+
+export function keywordMatchScore(keyword: string, factText: string): number {
+  const keywordFeatures = matchFeatures(keyword);
+  if (keywordFeatures.size === 0) return 0;
+  const factFeatures = matchFeatures(factText);
+  const shared = [...keywordFeatures].filter((feature) => factFeatures.has(feature)).length;
+  return shared / keywordFeatures.size;
 }
 
 const KEYWORD_ALIASES = new Map([
@@ -172,7 +253,7 @@ export function atsAlignmentKeywords(
     (keyword) =>
       isAtsAlignmentKeyword(keyword) &&
       !redundantKeys.has(canonicalJdKeywordKey(keyword))
-  );
+  ).slice(0, MAX_JD_ALIGNMENT_KEYWORDS);
 }
 
 export function filterJdAlignmentKeywords(
@@ -219,7 +300,7 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
   const requiredSkills = uniqueJdKeywords(analysis.requiredSkills)
     .filter((keyword) => isAtsAlignmentKeyword(keyword) && !redundantKeys.has(canonicalJdKeywordKey(keyword))).map(
     (keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword
-  );
+  ).slice(0, MAX_JD_ALIGNMENT_KEYWORDS);
   const requiredKeys = new Set(requiredSkills.map(canonicalJdKeywordKey));
   const preferredSkills = uniqueJdKeywords(analysis.preferredSkills).filter(isAtsAlignmentKeyword)
     .map((keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword)
@@ -234,7 +315,7 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
       isAtsAlignmentKeyword(keyword) &&
       !knownKeys.has(canonicalJdKeywordKey(keyword)) &&
       !redundantKeys.has(canonicalJdKeywordKey(keyword))
-  );
+  ).slice(0, Math.max(0, MAX_JD_ALIGNMENT_KEYWORDS - requiredSkills.length));
   const allowedAssessmentKeys = new Set([...requiredSkills, ...atsKeywords].map(canonicalJdKeywordKey));
   const seenAssessmentKeys = new Set<string>();
   const candidateKeywordAssessments = Array.isArray(analysis.candidateKeywordAssessments)
@@ -242,7 +323,10 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
         if (
           !item ||
           typeof item.keyword !== "string" ||
-          (item.status !== "have" && item.status !== "partial" && item.status !== "dont-have") ||
+          (item.status !== "have" &&
+            item.status !== "partial" &&
+            item.status !== "dont-have" &&
+            item.status !== "unverified") ||
           typeof item.reason !== "string" ||
           !Array.isArray(item.evidence)
         ) return false;
@@ -274,8 +358,12 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
           !item.reason.trim() ||
           item.reason.length > 240 ||
           item.evidence.length > 3 ||
-          (item.status === "dont-have" && item.evidence.length > 0) ||
-          (item.status !== "dont-have" && item.evidence.length === 0)
+          ((item.status === "dont-have" || item.status === "unverified") && item.evidence.length > 0) ||
+          ((item.status === "have" || item.status === "partial") && item.evidence.length === 0) ||
+          (item.status === "unverified" &&
+            !["RATE_LIMITED", "TRUNCATED", "INVALID_CITATION", "TIMEOUT", "INCOMPLETE_OUTPUT", "PROVIDER_ERROR"]
+              .includes(item.verificationIssue ?? "")) ||
+          (item.status !== "unverified" && item.verificationIssue !== undefined)
         ) return false;
         seenAssessmentKeys.add(key);
         return true;

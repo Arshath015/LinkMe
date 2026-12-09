@@ -63,6 +63,7 @@ export function knowledgeBaseCoverage(kb: KnowledgeBase, jd: JDAnalysis): Covera
       missing.push(kw);
       continue;
     }
+    if (assessment?.status === "unverified") continue;
     const evidence = findKnowledgeBaseEvidence(kb, kw);
     const documentedEvidence = evidence.some(
       (item) =>
@@ -582,7 +583,7 @@ export function topUpSkillsFromKnowledgeBase(resume: ResolvedResume, jd: JDAnaly
     for (const category of skillCategoriesForKeyword(kb, keyword)) addSkill(category, keyword);
   }
   for (const assessment of verifiedCandidateKeywordAssessments(kb, jd) ?? []) {
-    if (assessment.status === "dont-have") continue;
+    if (assessment.status !== "have" && assessment.status !== "partial") continue;
     const categories = skillCategoriesForKeyword(kb, assessment.keyword);
     for (const category of categories.length > 0 ? categories : ["Core Competencies"]) {
       addSkill(category, assessment.keyword);

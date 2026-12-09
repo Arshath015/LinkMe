@@ -43,6 +43,7 @@ interface UsageFile {
   lastModel: string | null;
   entries: Record<string, KeyUsage>;
   quarantinedKeys?: Record<string, number>;
+  rateLimitedUntilByModel?: Record<string, number>;
 }
 
 const USAGE_KEY = "groq/usage.json";
@@ -80,6 +81,22 @@ function activeQuarantinedKeys(
   return Object.fromEntries(Object.entries(value).filter(([, until]) => until > now));
 }
 
+function validModelCooldowns(value: unknown, now = Date.now()): Record<string, number> {
+  if (!isRecord(value)) return {};
+  const valid: Record<string, number> = {};
+  for (const [model, until] of Object.entries(value)) {
+    if (
+      /^[\w.-]+\/[\w.-]+$/.test(model) &&
+      typeof until === "number" &&
+      Number.isFinite(until) &&
+      until > now
+    ) {
+      valid[model] = until;
+    }
+  }
+  return valid;
+}
+
 function isKeyUsage(value: unknown): value is KeyUsage {
   if (!isRecord(value)) return false;
   return (
@@ -101,6 +118,7 @@ function isKeyUsage(value: unknown): value is KeyUsage {
 function isUsageFile(value: unknown): value is UsageFile {
   if (!isRecord(value) || value.version !== 2 || !isRecord(value.entries)) return false;
   if (value.lastModel !== null && typeof value.lastModel !== "string") return false;
+  if ("rateLimitedUntilByModel" in value && !isRecord(value.rateLimitedUntilByModel)) return false;
   return Object.values(value.entries).every(isKeyUsage);
 }
 
@@ -110,12 +128,25 @@ export function parseUsageFile(
 ): { file: UsageFile; migrated: boolean } {
   if (isUsageFile(raw)) {
     return {
-      file: { ...raw, quarantinedKeys: validQuarantinedKeys(raw.quarantinedKeys) },
+      file: {
+        ...raw,
+        quarantinedKeys: validQuarantinedKeys(raw.quarantinedKeys),
+        rateLimitedUntilByModel: validModelCooldowns(raw.rateLimitedUntilByModel),
+      },
       migrated: false,
     };
   }
   if (!isRecord(raw) || "version" in raw) {
-    return { file: { version: 2, lastModel: null, entries: {}, quarantinedKeys: {} }, migrated: false };
+    return {
+      file: {
+        version: 2,
+        lastModel: null,
+        entries: {},
+        quarantinedKeys: {},
+        rateLimitedUntilByModel: {},
+      },
+      migrated: false,
+    };
   }
 
   const entries: Record<string, KeyUsage> = {};
@@ -162,7 +193,13 @@ export function parseUsageFile(
 
   const latest = Object.values(entries).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   return {
-    file: { version: 2, lastModel: latest?.model ?? null, entries, quarantinedKeys: {} },
+    file: {
+      version: 2,
+      lastModel: latest?.model ?? null,
+      entries,
+      quarantinedKeys: {},
+      rateLimitedUntilByModel: {},
+    },
     migrated: Object.keys(entries).length > 0,
   };
 }
@@ -172,6 +209,15 @@ function num(headers: Headers | undefined, name: string): number | null {
   if (!v) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
+}
+
+function retryAfterSeconds(headers: Headers | undefined): number | null {
+  const value = headers?.get("retry-after");
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds;
+  const retryAt = Date.parse(value);
+  return Number.isFinite(retryAt) ? Math.max(0, (retryAt - Date.now()) / 1000) : null;
 }
 
 /** Groq returns durations like "7.66s", "577ms", "2m59.56s", "1h2m3s" - not a timestamp. */
@@ -213,7 +259,7 @@ export function usageFromHeaders(
     limitTokens: num(headers, "x-ratelimit-limit-tokens"),
     remainingTokens: num(headers, "x-ratelimit-remaining-tokens"),
     resetTokensSeconds: parseDurationSeconds(headers, "x-ratelimit-reset-tokens"),
-    retryAfterSeconds: num(headers, "retry-after"),
+    retryAfterSeconds: retryAfterSeconds(headers),
     reason: status === "rate_limited" ? limitReason(message) : null,
     updatedAt: Date.now(),
   };
@@ -271,11 +317,13 @@ export interface UsageSnapshot {
   persistenceWarning: string | null;
   quarantinedKeys: ReadonlySet<string>;
   get(model: string, keyIndex: number): KeyUsage | undefined;
+  rateLimitedUntil(model: string): number | undefined;
 }
 
 /** What this server instance has seen most recently. */
 const seenHere = new Map<string, KeyUsage>();
 const quarantinedHere = new Map<string, number>();
+const rateLimitedModelsHere = new Map<string, number>();
 let lastModelHere: string | null = null;
 
 function mergeSeenHere(file: UsageFile): UsageFile {
@@ -294,6 +342,15 @@ function mergeSeenHere(file: UsageFile): UsageFile {
     quarantinedKeys[name] = Math.max(quarantinedKeys[name] ?? 0, until);
   }
   file.quarantinedKeys = quarantinedKeys;
+  const rateLimitedUntilByModel = validModelCooldowns(file.rateLimitedUntilByModel);
+  for (const [model, until] of rateLimitedModelsHere) {
+    if (until <= now) {
+      rateLimitedModelsHere.delete(model);
+      continue;
+    }
+    rateLimitedUntilByModel[model] = Math.max(rateLimitedUntilByModel[model] ?? 0, until);
+  }
+  file.rateLimitedUntilByModel = rateLimitedUntilByModel;
   return file;
 }
 
@@ -315,7 +372,11 @@ function mergeUsageFiles(current: UsageFile, incoming: UsageFile): UsageFile {
   for (const [name, until] of Object.entries(activeQuarantinedKeys(incoming.quarantinedKeys ?? {}))) {
     quarantinedKeys[name] = Math.max(quarantinedKeys[name] ?? 0, until);
   }
-  return { version: 2, lastModel, entries, quarantinedKeys };
+  const rateLimitedUntilByModel = validModelCooldowns(current.rateLimitedUntilByModel);
+  for (const [model, until] of Object.entries(validModelCooldowns(incoming.rateLimitedUntilByModel))) {
+    rateLimitedUntilByModel[model] = Math.max(rateLimitedUntilByModel[model] ?? 0, until);
+  }
+  return { version: 2, lastModel, entries, quarantinedKeys, rateLimitedUntilByModel };
 }
 
 async function readFile(): Promise<{ file: UsageFile; migrated: boolean }> {
@@ -368,7 +429,13 @@ function persistUsageFile(file: UsageFile): Promise<void> {
 }
 
 export async function readUsage(): Promise<UsageSnapshot> {
-  let file: UsageFile = { version: 2, lastModel: null, entries: {}, quarantinedKeys: {} };
+  let file: UsageFile = {
+    version: 2,
+    lastModel: null,
+    entries: {},
+    quarantinedKeys: {},
+    rateLimitedUntilByModel: {},
+  };
   let persistenceWarning = process.env.VERCEL && !env.blobToken ? VERCEL_STORAGE_WARNING : null;
   if (process.env.GROQ_USAGE_PERSIST === "false") persistenceWarning = "Usage history is not saved on this deployment.";
   if (!persistenceWarning) {
@@ -394,6 +461,7 @@ export async function readUsage(): Promise<UsageSnapshot> {
     persistenceWarning,
     quarantinedKeys: new Set(Object.keys(activeQuarantinedKeys(file.quarantinedKeys ?? {}))),
     get: (model, keyIndex) => file.entries[entryKey(model, keyIndex)],
+    rateLimitedUntil: (model) => file.rateLimitedUntilByModel?.[model],
   };
 }
 
@@ -405,14 +473,26 @@ export async function readUsage(): Promise<UsageSnapshot> {
 export async function recordUsage(
   updates: KeyUsage[],
   lastModel: string | null,
-  quarantinedKeyNames: string[] = []
+  quarantinedKeyNames: string[] = [],
+  rateLimitedUntilByModel: Record<string, number> = {}
 ): Promise<void> {
-  if (updates.length === 0 && !lastModel && quarantinedKeyNames.length === 0) return;
+  if (
+    updates.length === 0 &&
+    !lastModel &&
+    quarantinedKeyNames.length === 0 &&
+    Object.keys(rateLimitedUntilByModel).length === 0
+  ) return;
   for (const u of updates) seenHere.set(entryKey(u.model, u.keyIndex), u);
   if (lastModel) lastModelHere = lastModel;
   const until = Date.now() + KEY_QUARANTINE_MS;
   for (const name of quarantinedKeyNames) {
     if (/^GROQ_API_KEY_0*[1-9]\d*$/.test(name)) quarantinedHere.set(name, until);
+  }
+  for (const [model, blockedUntil] of Object.entries(validModelCooldowns(rateLimitedUntilByModel))) {
+    rateLimitedModelsHere.set(
+      model,
+      Math.max(rateLimitedModelsHere.get(model) ?? 0, blockedUntil)
+    );
   }
   // Saves storage operations on hosts with a small monthly quota.
   if (process.env.GROQ_USAGE_PERSIST === "false") return;

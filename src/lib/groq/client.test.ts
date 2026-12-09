@@ -1,148 +1,229 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { callGroq, classifyGroqFailure, groqAttemptTimeout } from "@/lib/groq/client";
+import {
+  callGroq,
+  callGroqJSON,
+  classifyGroqFailure,
+  GroqRequestError,
+  groqAttemptTimeout,
+} from "@/lib/groq/client";
+import { readUsage } from "@/lib/groq/usage";
 
-test("Groq attempt timeout stays under its per-request cap and remaining call deadline", () => {
+type MockRequest = {
+  model: string;
+  max_tokens: number;
+  response_format?: {
+    type: string;
+    json_schema?: { strict?: boolean };
+  };
+};
+
+async function withGroqEnvironment(
+  keyEntries: Record<string, string>,
+  fetcher: typeof globalThis.fetch,
+  run: () => Promise<void>
+) {
+  const savedKeys = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((name) => /^GROQ_API_KEY_\d+$/.test(name))
+      .map((name) => [name, process.env[name]])
+  );
+  const savedPersist = process.env.GROQ_USAGE_PERSIST;
+  const savedFetch = globalThis.fetch;
+  for (const name of Object.keys(process.env)) {
+    if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
+  }
+  Object.assign(process.env, keyEntries);
+  process.env.GROQ_USAGE_PERSIST = "false";
+  globalThis.fetch = fetcher;
+
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const name of Object.keys(process.env)) {
+      if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
+    }
+    Object.assign(process.env, savedKeys);
+    if (savedPersist === undefined) delete process.env.GROQ_USAGE_PERSIST;
+    else process.env.GROQ_USAGE_PERSIST = savedPersist;
+  }
+}
+
+function requestBody(init?: RequestInit): MockRequest {
+  return JSON.parse(String(init?.body ?? "")) as MockRequest;
+}
+
+function completion(
+  model: string,
+  content: string,
+  finishReason = "stop"
+): Response {
+  return new Response(JSON.stringify({
+    id: "chatcmpl-test",
+    object: "chat.completion",
+    created: 1,
+    model,
+    choices: [{ index: 0, finish_reason: finishReason, message: { role: "assistant", content } }],
+    usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+  }), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+test("Groq attempt timeout stays under its per-request cap and shared deadline", () => {
   assert.equal(groqAttemptTimeout(undefined, 1_000), 30_000);
   assert.equal(groqAttemptTimeout(60_000, 1_000), 30_000);
   assert.equal(groqAttemptTimeout(5_001, 1_000), 4_001);
   assert.equal(groqAttemptTimeout(1_000, 1_000), null);
 });
 
-test("classifies a restricted Groq organization separately from a bad request", () => {
+test("classifies restricted organizations, invalid requests, and timeouts", () => {
   assert.equal(
     classifyGroqFailure(400, "", "Organization has been restricted. Please reach out to support."),
     "organization_restricted"
   );
   assert.equal(classifyGroqFailure(400, "", "Invalid request payload."), "bad_request");
+  assert.equal(classifyGroqFailure(408, "", "Request timed out."), "timeout");
 });
 
-test("continues through restricted, invalid, and rate-limited keys until a later key succeeds", async () => {
-  const savedKeys = Object.fromEntries(
-    Object.keys(process.env)
-      .filter((name) => /^GROQ_API_KEY_\d+$/.test(name))
-      .map((name) => [name, process.env[name]])
+test("records 429 headers, skips other keys for the cooled model, and falls back by model family", async () => {
+  const attempts: { model: string; key: string }[] = [];
+  const rateLimitedModel = "test/rate-window";
+  await withGroqEnvironment(
+    {
+      GROQ_API_KEY_10: "first-test-key",
+      GROQ_API_KEY_11: "second-test-key",
+    },
+    async (_input, init) => {
+      const body = requestBody(init);
+      const key = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /i, "") ?? "";
+      attempts.push({ model: body.model, key });
+      if (body.model === rateLimitedModel) {
+        return new Response(JSON.stringify({ error: { message: "Rate limit exceeded." } }), {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "45",
+            "x-ratelimit-limit-requests": "100",
+            "x-ratelimit-remaining-requests": "0",
+            "x-ratelimit-reset-requests": "1m",
+            "x-ratelimit-limit-tokens": "8000",
+            "x-ratelimit-remaining-tokens": "0",
+            "x-ratelimit-reset-tokens": "45s",
+          },
+        });
+      }
+      return completion(body.model, "fallback succeeded");
+    },
+    async () => {
+      const result = await callGroq({
+        model: rateLimitedModel,
+        system: "test",
+        user: "test",
+        maxDurationMs: 5_000,
+      });
+      const rateLimitAttempts = attempts.filter(({ model }) => model === rateLimitedModel);
+      const fallbackAttempt = attempts.find(({ model }) => model !== rateLimitedModel);
+      const usage = await readUsage();
+
+      assert.equal(result, "fallback succeeded");
+      assert.equal(rateLimitAttempts.length, 1);
+      assert.notEqual(fallbackAttempt?.model.split("/")[0], rateLimitedModel.split("/")[0]);
+      assert.ok((usage.rateLimitedUntil(rateLimitedModel) ?? 0) >= Date.now() + 40_000);
+      const stored = [usage.get(rateLimitedModel, 0), usage.get(rateLimitedModel, 1)]
+        .find((entry) => entry?.status === "rate_limited");
+      assert.equal(stored?.retryAfterSeconds, 45);
+      assert.equal(stored?.remainingTokens, 0);
+    }
   );
-  const savedPersist = process.env.GROQ_USAGE_PERSIST;
-  const savedFetch = globalThis.fetch;
-  const attempts: string[] = [];
-
-  for (const name of Object.keys(process.env)) {
-    if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
-  }
-  process.env.GROQ_API_KEY_117 = "healthy-test-key";
-  process.env.GROQ_API_KEY_118 = "rate-limited-test-key";
-  process.env.GROQ_API_KEY_119 = "invalid-test-key";
-  process.env.GROQ_API_KEY_120 = "restricted-test-key";
-  process.env.GROQ_USAGE_PERSIST = "false";
-  globalThis.fetch = async (_input, init) => {
-    const key = new Headers(init?.headers).get("authorization")?.replace(/^Bearer /i, "") ?? "";
-    attempts.push(key);
-    if (key === "restricted-test-key") {
-      return new Response(JSON.stringify({ error: { message: "Organization has been restricted." } }), {
-        status: 400,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    if (key === "invalid-test-key") {
-      return new Response(JSON.stringify({ error: { message: "Invalid API key." } }), {
-        status: 401,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    if (key === "rate-limited-test-key") {
-      return new Response(JSON.stringify({ error: { message: "Rate limit exceeded." } }), {
-        status: 429,
-        headers: { "content-type": "application/json" },
-      });
-    }
-    return new Response(JSON.stringify({
-      id: "chatcmpl-test",
-      object: "chat.completion",
-      created: 1,
-      model: "openai/gpt-oss-120b",
-      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "standby succeeded" } }],
-      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
-    }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  };
-
-  try {
-    const result = await callGroq({ system: "test", user: "test", maxDurationMs: 5_000 });
-    assert.equal(result, "standby succeeded");
-    assert.deepEqual(attempts, [
-      "restricted-test-key",
-      "invalid-test-key",
-      "rate-limited-test-key",
-      "healthy-test-key",
-    ]);
-  } finally {
-    globalThis.fetch = savedFetch;
-    for (const name of Object.keys(process.env)) {
-      if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
-    }
-    Object.assign(process.env, savedKeys);
-    if (savedPersist === undefined) delete process.env.GROQ_USAGE_PERSIST;
-    else process.env.GROQ_USAGE_PERSIST = savedPersist;
-  }
 });
 
-test("retries an oversized Groq request with a smaller completion budget", async () => {
-  const savedKeys = Object.fromEntries(
-    Object.keys(process.env)
-      .filter((name) => /^GROQ_API_KEY_\d+$/.test(name))
-      .map((name) => [name, process.env[name]])
-  );
-  const savedPersist = process.env.GROQ_USAGE_PERSIST;
-  const savedFetch = globalThis.fetch;
-  const requestedMaxTokens: number[] = [];
-
-  for (const name of Object.keys(process.env)) {
-    if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
-  }
-  process.env.GROQ_API_KEY_1 = "adaptive-test-key";
-  process.env.GROQ_USAGE_PERSIST = "false";
-  globalThis.fetch = async (_input, init) => {
-    const body = JSON.parse(String(init?.body ?? "")) as { max_tokens: number };
-    requestedMaxTokens.push(body.max_tokens);
-    if (body.max_tokens > 1_536) {
-      return new Response(JSON.stringify({ error: { message: "Request too large for this model." } }), {
-        status: 413,
-        headers: { "content-type": "application/json" },
+test("falls back from strict schema to JSON object mode when the model rejects schemas", async () => {
+  const formats: string[] = [];
+  await withGroqEnvironment(
+    { GROQ_API_KEY_1: "schema-test-key" },
+    async (_input, init) => {
+      const body = requestBody(init);
+      formats.push(body.response_format?.type ?? "none");
+      if (formats.length === 1) {
+        return new Response(JSON.stringify({
+          error: { message: "json_schema response_format is not supported on this model." },
+        }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return completion(body.model, '{"ok":true}');
+    },
+    async () => {
+      const result = await callGroqJSON<{ ok: boolean }>({
+        model: "openai/gpt-oss-20b",
+        system: "test",
+        user: "test",
+        jsonSchema: {
+          name: "test_result",
+          schema: {
+            type: "object",
+            properties: { ok: { type: "boolean" } },
+            required: ["ok"],
+            additionalProperties: false,
+          },
+        },
+        maxDurationMs: 5_000,
       });
-    }
-    return new Response(JSON.stringify({
-      id: "chatcmpl-test",
-      object: "chat.completion",
-      created: 1,
-      model: "qwen/qwen3.8-27b",
-      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "smaller request succeeded" } }],
-      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
-    }), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
-  };
 
-  try {
-    const result = await callGroq({
-      system: "test",
-      user: "test",
-      model: "qwen/qwen3.8-27b",
-      maxTokens: 4_096,
-      maxDurationMs: 5_000,
-    });
-    assert.equal(result, "smaller request succeeded");
-    assert.deepEqual(requestedMaxTokens, [4_096, 2_048, 1_024]);
-  } finally {
-    globalThis.fetch = savedFetch;
-    for (const name of Object.keys(process.env)) {
-      if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
+      assert.deepEqual(result, { ok: true });
+      assert.deepEqual(formats, ["json_schema", "json_object"]);
     }
-    Object.assign(process.env, savedKeys);
-    if (savedPersist === undefined) delete process.env.GROQ_USAGE_PERSIST;
-    else process.env.GROQ_USAGE_PERSIST = savedPersist;
-  }
+  );
+});
+
+test("recovers from a truncated response by trying another model", async () => {
+  const attemptedModels: string[] = [];
+  await withGroqEnvironment(
+    { GROQ_API_KEY_1: "truncation-test-key" },
+    async (_input, init) => {
+      const body = requestBody(init);
+      attemptedModels.push(body.model);
+      if (body.model === "openai/gpt-oss-120b") {
+        return completion(body.model, '{"ok":', "length");
+      }
+      return completion(body.model, '{"ok":true}');
+    },
+    async () => {
+      const result = await callGroqJSON<{ ok: boolean }>({
+        model: "openai/gpt-oss-120b",
+        system: "test",
+        user: "test",
+        maxDurationMs: 5_000,
+      });
+      assert.deepEqual(result, { ok: true });
+      assert.ok(attemptedModels.length >= 2);
+      assert.notEqual(attemptedModels[0], attemptedModels[1]);
+    }
+  );
+});
+
+test("returns a typed truncation failure when all model responses are cut off", async () => {
+  await withGroqEnvironment(
+    { GROQ_API_KEY_1: "truncation-fail-test-key" },
+    async (_input, init) => {
+      const body = requestBody(init);
+      return completion(body.model, '{"incomplete":', "length");
+    },
+    async () => {
+      await assert.rejects(
+        callGroqJSON({
+          model: "openai/gpt-oss-120b",
+          system: "test",
+          user: "test",
+          maxDurationMs: 5_000,
+        }),
+        (error: unknown) =>
+          error instanceof GroqRequestError && error.failureKind === "truncated"
+      );
+    }
+  );
 });

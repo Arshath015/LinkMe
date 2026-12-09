@@ -24,7 +24,14 @@ export interface JDAnalysis {
   certificationRequirements?: string[];
 }
 
-export type CandidateKeywordStatus = "have" | "partial" | "dont-have";
+export type CandidateKeywordStatus = "have" | "partial" | "dont-have" | "unverified";
+export type CandidateKeywordVerificationIssue =
+  | "RATE_LIMITED"
+  | "TRUNCATED"
+  | "INVALID_CITATION"
+  | "TIMEOUT"
+  | "INCOMPLETE_OUTPUT"
+  | "PROVIDER_ERROR";
 
 export interface CandidateKeywordEvidence {
   sourceId: string;
@@ -38,9 +45,10 @@ export interface CandidateKeywordAssessment {
   status: CandidateKeywordStatus;
   reason: string;
   evidence: CandidateKeywordEvidence[];
+  verificationIssue?: CandidateKeywordVerificationIssue;
 }
 
-export type RequirementStatus = "matched" | "partial" | "missing";
+export type RequirementStatus = "matched" | "partial" | "missing" | "unverified";
 
 export type KnowledgeBaseEvidenceType =
   | "experience"

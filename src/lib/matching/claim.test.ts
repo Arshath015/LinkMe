@@ -16,6 +16,7 @@ import {
   partitionClaimEvidence,
   topUpSkillsFromKnowledgeBase,
 } from "@/lib/matching/claim";
+import { buildRequirementGapAnalysis } from "@/lib/matching/evidence";
 import type { JDAnalysis, ResolvedResume } from "@/lib/types";
 
 const emptyResume: ResolvedResume = {
@@ -151,6 +152,32 @@ test("classifies have and partial JD terms as ATS-supported Key Skills without s
   );
   assert.equal(ats.score, 67);
   assert.deepEqual(ats.missingKeywords, ["engineering team recruitment"]);
+});
+
+test("keeps timed-out candidate keywords unverified instead of treating them as missing", () => {
+  const kb = createEmptyKnowledgeBase();
+  const jd: JDAnalysis = {
+    ...job,
+    requiredSkills: ["Python"],
+    atsKeywords: [],
+    candidateKeywordAssessments: [{
+      keyword: "Python",
+      status: "unverified",
+      reason: "The shared analysis deadline expired.",
+      evidence: [],
+      verificationIssue: "TIMEOUT",
+    }],
+  };
+
+  const coverage = knowledgeBaseCoverage(kb, jd);
+  const gaps = buildRequirementGapAnalysis(kb, jd);
+  const automatic = autoIncludedSkillKeywords(kb, jd);
+  const toppedUp = topUpSkillsFromKnowledgeBase(emptyResume, jd, kb);
+
+  assert.deepEqual(coverage, { covered: [], weak: [], missing: [] });
+  assert.equal(gaps.requiredSkills.find((item) => item.requirement === "Python")?.status, "unverified");
+  assert.deepEqual(automatic, []);
+  assert.deepEqual(toppedUp.skills, []);
 });
 
 test("does not auto-include generic JD phrases or unsupported skill claims", () => {

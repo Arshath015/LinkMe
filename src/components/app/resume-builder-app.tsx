@@ -179,9 +179,19 @@ function isJdAnalysisSnapshot(value: unknown): value is JDAnalysis {
   const isCandidateAssessment = (assessment: unknown) =>
     isRecord(assessment) &&
     typeof assessment.keyword === "string" &&
-    (assessment.status === "have" || assessment.status === "partial" || assessment.status === "dont-have") &&
+    (assessment.status === "have" ||
+      assessment.status === "partial" ||
+      assessment.status === "dont-have" ||
+      assessment.status === "unverified") &&
     typeof assessment.reason === "string" &&
     Array.isArray(assessment.evidence) &&
+    (assessment.status !== "unverified" ||
+      (
+        assessment.evidence.length === 0 &&
+        ["RATE_LIMITED", "TRUNCATED", "INVALID_CITATION", "TIMEOUT", "INCOMPLETE_OUTPUT", "PROVIDER_ERROR"]
+          .includes(String(assessment.verificationIssue))
+      )) &&
+    (assessment.status === "unverified" || assessment.verificationIssue === undefined) &&
     assessment.evidence.every(
       (evidence) =>
         isRecord(evidence) &&
@@ -1246,6 +1256,31 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                       </div>
                     );
                   })}
+                  {(() => {
+                    const unverified = (analysis.jdAnalysis.candidateKeywordAssessments ?? []).filter(
+                      (assessment) => assessment.status === "unverified"
+                    );
+                    if (unverified.length === 0) return null;
+                    return (
+                      <div role="status">
+                        <SectionLabel>Not verified (not marked missing)</SectionLabel>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          These keywords could not be checked within the analysis budget. Add evidence or retry before treating them as missing.
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {unverified.map((assessment) => (
+                            <Badge
+                              key={canonicalJdKeywordKey(assessment.keyword)}
+                              variant="outline"
+                              title={assessment.reason}
+                            >
+                              {assessment.keyword}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <details>
                     <summary className="cursor-pointer text-xs text-muted-foreground">
                       How these matches were classified

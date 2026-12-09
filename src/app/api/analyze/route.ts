@@ -18,6 +18,7 @@ import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { buildRequirementGapAnalysis, evidenceByJdKeyword } from "@/lib/matching/evidence";
 
 export const maxDuration = 300;
+const ANALYSIS_BUDGET_MS = 240_000;
 
 /**
  * Step 1 of generating a resume: analyze the job description and report how
@@ -29,6 +30,7 @@ export const maxDuration = 300;
  * reuse them instead of analyzing the same job a second time.
  */
 export async function POST(req: NextRequest) {
+  const deadlineAt = Date.now() + ANALYSIS_BUDGET_MS;
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   if (!rateLimit(`analyze:${account.id}`, 60, 60 * 60 * 1000)) {
@@ -74,8 +76,9 @@ export async function POST(req: NextRequest) {
       : experiencesNeedingProjectExtraction(eligibleKb);
     if (experiencesToExtract.length > 0) {
       // Optional enrichment: the analysis still works if the AI service is down.
+      const extractionStartedAt = Date.now();
       try {
-        const projects = await extractExperienceProjects(experiencesToExtract, kb.projects);
+        const projects = await extractExperienceProjects(experiencesToExtract, kb.projects, { deadlineAt });
         extractedProjects = projects.length;
         kb.projects = mergeImportedProjects(kb.projects, projects);
         kb.experienceProjectExtractionFingerprints = {
@@ -88,12 +91,15 @@ export async function POST(req: NextRequest) {
           ),
         };
         await updateKnowledgeBase(kb, track, account.dataScope);
-      } catch (error) {
-        console.warn("project extraction skipped", error instanceof Error ? error.message : error);
+      } catch {
+        console.warn("[analysis]", JSON.stringify({
+          event: "project_extraction_skipped",
+          elapsedMs: Date.now() - extractionStartedAt,
+        }));
       }
     }
     const finalEligibleKb = visibleKnowledgeBase(kb);
-    const jdAnalysis = await analyzeJobDescription(jdText, finalEligibleKb);
+    const jdAnalysis = await analyzeJobDescription(jdText, finalEligibleKb, { deadlineAt });
     return NextResponse.json({
       track,
       jdText,

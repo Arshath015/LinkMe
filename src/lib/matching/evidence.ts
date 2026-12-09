@@ -402,7 +402,9 @@ export function buildRequirementGapAnalysis(kb: KnowledgeBase, jd: JDAnalysis): 
             ? "matched"
             : assessment.status === "partial"
               ? "partial"
-              : "missing",
+              : assessment.status === "unverified"
+                ? "unverified"
+                : "missing",
         evidence: assessment.evidence.map((item, index) => ({
           id: `candidate-assessment:${item.sourceId}:${index}`,
           keyword: requirement,

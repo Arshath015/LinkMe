@@ -329,7 +329,8 @@ export function experiencesNeedingProjectExtraction(kb: KnowledgeBase): Experien
 
 export async function extractExperienceProjects(
   experiences: ExperienceEntry[],
-  existingProjects: ProjectEntry[]
+  existingProjects: ProjectEntry[],
+  options: { deadlineAt?: number } = {}
 ): Promise<ProjectEntry[]> {
   if (experiences.length === 0) return [];
   const experienceById = new Map(experiences.map((experience) => [experience.id, experience]));
@@ -350,6 +351,7 @@ export async function extractExperienceProjects(
       temperature: 0.1,
       maxTokens: 2500,
       maxDurationMs: 20_000,
+      deadlineAt: options.deadlineAt,
     })
   );
 

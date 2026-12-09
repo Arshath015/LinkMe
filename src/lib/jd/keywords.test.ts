@@ -4,6 +4,8 @@ import {
   atsAlignmentCoveragePercent,
   atsAlignmentKeywords,
   filterJdAlignmentKeywords,
+  keywordMatchScore,
+  MAX_JD_ALIGNMENT_KEYWORDS,
   normalizeJdAnalysisKeywords,
   splitJdKeywordsByEvidence,
   uniqueJdKeywords,
@@ -46,6 +48,33 @@ test("removes duplicate aliases across JD required and ATS keyword lists", () =>
   const normalized = normalizeJdAnalysisKeywords(analysis);
   assert.deepEqual(normalized.requiredSkills, ["Google Cloud Platform (GCP)", "English proficiency C1"]);
   assert.deepEqual(normalized.atsKeywords, ["Kubernetes"]);
+});
+
+test("caps the combined required and ATS keyword lists and retrieves normalized synonyms", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: Array.from({ length: 40 }, (_, index) => `JD Skill ${index}`),
+    preferredSkills: [],
+    atsKeywords: ["Terraform", "Kubernetes"],
+    seniorityLevel: "",
+    summary: "",
+  };
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+
+  assert.equal(
+    normalized.requiredSkills.length + normalized.atsKeywords.length,
+    MAX_JD_ALIGNMENT_KEYWORDS
+  );
+  assert.equal(atsAlignmentKeywords(normalized).length, MAX_JD_ALIGNMENT_KEYWORDS);
+  assert.equal(keywordMatchScore("Large Language Models", "Built LLM-powered applications."), 1);
+  assert.equal(keywordMatchScore("RAG", "retrieval-augmented generation pipeline"), 1);
+  assert.equal(keywordMatchScore("Fine-tuning", "Explored model adaptation with LoRA."), 1);
+  assert.equal(keywordMatchScore("Python", "Built JavaScript applications."), 0);
 });
 
 test("removes broad fragments when a specific AI competency is already listed", () => {
