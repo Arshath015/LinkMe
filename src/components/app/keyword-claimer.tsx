@@ -194,6 +194,14 @@ export function KeywordClaimer({
     );
   }
 
+  function hasRequiredContextForSelection(): boolean {
+    return chosen.every(
+      (keyword) =>
+        !needsContextSet.has(keyword.toLowerCase()) ||
+        Boolean(notes[keyword]?.trim())
+    );
+  }
+
   function missingProjectSelectionLabels(keyword: string): string[] {
     return experienceIdsForPlacement(placements[keyword] ?? "")
       .filter((experienceId) => {
@@ -277,7 +285,7 @@ export function KeywordClaimer({
   }
 
   async function save() {
-    if (!canSubmitSelection()) return;
+    if (!canSubmitSelection() || !hasRequiredContextForSelection()) return;
     const claims = chosen.flatMap((keyword) => {
       if (hasKnowledgeBaseEvidence(keyword)) {
         return [{ keyword, target: { type: "general" as const }, note: notes[keyword]?.trim() || undefined }];
@@ -370,8 +378,8 @@ export function KeywordClaimer({
       if (pendingKeywords.length > 0) {
         toast.info(
           results.length > 0
-            ? "Supported keywords were saved. The remaining selections need evidence for their chosen placements; see the notes below."
-            : "No keywords were saved yet. The selected placements need evidence; see the notes below."
+            ? "Supported keywords were saved. Some remaining claims need a brief factual note before they can be saved; see the fields below."
+            : "No keywords were saved yet. Some claims need a brief factual note before they can be saved; see the fields below."
         );
         return;
       }
@@ -517,8 +525,9 @@ export function KeywordClaimer({
       {configuring && chosen.length > 0 && (
         <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
           <p className="text-sm">
-            Keywords with Knowledge Base evidence will be added to Skills without another placement. Choose a placement
-            only for keywords that do not already have a source.
+            A keyword with an existing Knowledge Base source can be added to Skills without choosing a placement.
+            Source presence alone does not confirm the keyword: if the source does not directly support it, add a brief
+            factual note below. You can check the source details above.
           </p>
           {chosen.some((keyword) => !hasKnowledgeBaseEvidence(keyword)) && (
             <p className="text-xs text-muted-foreground">
@@ -531,7 +540,8 @@ export function KeywordClaimer({
               <Label className="text-sm font-medium">{keyword}</Label>
               {hasKnowledgeBaseEvidence(keyword) ? (
                 <p className="text-xs text-muted-foreground">
-                  Existing source evidence will be used in the Skills section. No experience placement is needed.
+                  Potential source evidence was found. It will be checked for direct support; if it is only related, a
+                  factual note is required. No placement is needed for this Skills claim.
                 </p>
               ) : (
                 <Select
@@ -687,39 +697,51 @@ export function KeywordClaimer({
                   an experience placement needs evidence from that experience.
                 </p>
               )}
-              {(needsContextSet.has(keyword.toLowerCase()) || !hasKnowledgeBaseEvidence(keyword)) && (
-                <div className="flex flex-col gap-1">
+              <div className="flex flex-col gap-1">
                 {needsContextSet.has(keyword.toLowerCase()) ? (
                   <p role="alert" className="text-xs text-destructive">
                     {hasKnowledgeBaseEvidence(keyword)
-                      ? "The existing source did not directly support this keyword. Add a brief factual note; no experience placement is needed."
+                      ? "The listed source does not directly support this keyword. Add a brief factual note to confirm it; no placement is needed for this Skills claim."
                       : `No evidence was found in ${
                           (unsupportedPlacements[keyword.toLowerCase()] ?? []).join(", ") || "the chosen placement"
                         }. Add a brief factual note or choose a placement supported by your Knowledge Base.`}
                   </p>
+                ) : hasKnowledgeBaseEvidence(keyword) ? (
+                  <Label className="text-xs text-muted-foreground">
+                    Optional factual note; required if the listed source does not directly support this keyword.
+                  </Label>
                 ) : (
                   <Label className="text-xs text-muted-foreground">
-                    Optional context. Leave blank when existing Knowledge Base evidence supports this placement.
+                    Optional context. Leave blank when the chosen placement already provides evidence.
                   </Label>
                 )}
                 <Input
                   value={notes[keyword] ?? ""}
                   maxLength={300}
                   aria-required={needsContextSet.has(keyword.toLowerCase())}
-                  placeholder={needsContextSet.has(keyword.toLowerCase()) ? "Brief factual context" : "Optional context"}
+                  placeholder={
+                    needsContextSet.has(keyword.toLowerCase())
+                      ? "Brief factual context (required)"
+                      : hasKnowledgeBaseEvidence(keyword)
+                        ? "Add context if the source is only related"
+                        : "Optional factual context"
+                  }
                   onChange={(event) => {
                     setNotes((previous) => ({ ...previous, [keyword]: event.target.value }));
                   }}
                 />
-                </div>
-              )}
+              </div>
             </div>
           ))}
           <div className="flex gap-2">
             <Button
               size="sm"
               onClick={save}
-              disabled={saving || !canSubmitSelection()}
+              disabled={
+                saving ||
+                !canSubmitSelection() ||
+                !hasRequiredContextForSelection()
+              }
             >
               {saving ? "Saving..." : "Confirm and incorporate"}
             </Button>

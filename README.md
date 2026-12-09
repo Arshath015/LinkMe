@@ -31,8 +31,10 @@ cover-letter files.
 - **Pipeline** (`src/lib/pipeline/generate.ts`): Generate first analyzes the
   JD against the structured knowledge base and shows ATS alignment, separating
   experience/project evidence and education-supported foundations from skills-only
-  matches and gaps. Existing Knowledge Base evidence can be added to Skills without
-  another placement; unsupported new claims require a placement and evidence.
+  matches and gaps. A keyword with an existing Knowledge Base source can be added to
+  Skills without another placement, but the source must directly support the claim;
+  otherwise, a brief factual note is required. New claims without an existing source
+  require a placement and supporting evidence or candidate clarification.
   Analysis includes source labels and quoted evidence, plus separate matched,
   partial, and missing assessments for required/preferred skills, stated years of
   experience, education, and certifications. Responsibilities remain available as
@@ -47,8 +49,9 @@ cover-letter files.
   resume skills. Unresolved keywords with Knowledge Base evidence are routed to a
   separate review group instead of being duplicated in the missing-keyword list.
   Existing contextual evidence is matched
-  semantically where appropriate; a factual clarification is requested only
-  when the selected placement has no supporting evidence. Education may support
+  semantically where appropriate; a factual clarification is requested when the
+  selected claim lacks direct supporting evidence, including Skills claims with only
+  related sources. Education may support
   foundational concepts such as computer science
   fundamentals, but advanced tools such as PyTorch need direct skills,
   project, or experience evidence. Experience placements are mapped to

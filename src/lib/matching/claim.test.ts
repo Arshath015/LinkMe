@@ -13,6 +13,7 @@ import {
   autoIncludedSkillKeywords,
   findClaimEvidence,
   knowledgeBaseCoverage,
+  partitionClaimEvidence,
   topUpSkillsFromKnowledgeBase,
 } from "@/lib/matching/claim";
 import type { JDAnalysis, ResolvedResume } from "@/lib/types";
@@ -223,6 +224,26 @@ test("uses existing Knowledge Base evidence in Skills without changing experienc
   assert.equal(result.where, "Skills");
   assert.deepEqual(kb.experience, []);
   assert.deepEqual(kb.skills[0].items, ["Microsoft Azure"]);
+});
+
+test("requires a factual note when a Knowledge Base source does not directly support a Skills claim", () => {
+  const claim = {
+    keyword: "ETL pipeline development",
+    target: { type: "general" as const },
+    evidence: { supported: false, evidence: "" },
+  };
+  const pending = partitionClaimEvidence([claim], () => "Skills section");
+  assert.deepEqual(pending.needsContext, ["ETL pipeline development"]);
+  assert.deepEqual(pending.unsupportedPlacements, [
+    { keyword: "ETL pipeline development", placement: "Skills section" },
+  ]);
+
+  const supported = partitionClaimEvidence(
+    [{ ...claim, evidence: { supported: true, evidence: "ETL pipeline development" } }],
+    () => "Skills section"
+  );
+  assert.deepEqual(supported.needsContext, []);
+  assert.equal(supported.readyToApply.length, 1);
 });
 
 test("ATS scoring counts acronym and expanded-form aliases only once", () => {
