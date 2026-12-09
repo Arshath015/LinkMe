@@ -13,10 +13,10 @@ import {
 /**
  * Server-side Groq client with multi-key rotation and model fallback.
  *
- * Configured keys belong to the same Groq organization, whose limits are
- * shared per model. The newest response-header snapshot therefore guides key
- * rotation; adding keys does not multiply the available quota. Failures are
- * handled according to what actually went wrong:
+ * Groq limits are shared by keys belonging to the same organization; adding
+ * keys to that organization does not multiply its quota. Failure diagnostics
+ * retain the configured environment variable name, never the key value.
+ * Failures are handled according to what actually went wrong:
  *
  *   - key is rate-limited / rejected      -> next key
  *   - model is gone or the request is too
@@ -24,8 +24,8 @@ import {
  *   - model produced unusable output      -> one more try, then next model
  *   - the request itself is invalid       -> fail right away with Groq's reason
  *
- * Only when every key really is rate-limited do we say so. Keys are never
- * logged or returned to the caller.
+ * Only when every key really is rate-limited do we say so. Key values are
+ * never logged or returned; failures may identify their environment variable.
  */
 
 /**
@@ -86,6 +86,7 @@ export type GroqFailureKind =
 interface Failure {
   model: string;
   keyIndex: number;
+  keyName: string;
   kind: GroqFailureKind;
   status?: number;
   message: string;
@@ -150,9 +151,9 @@ export function classifyGroqFailure(
   return "transient";
 }
 
-function describeFailure(err: unknown, model: string, keyIndex: number): Failure {
+function describeFailure(err: unknown, model: string, keyIndex: number, keyName: string): Failure {
   if (err instanceof UnusableOutputError) {
-    return { model, keyIndex, kind: "bad_output", message: err.message };
+    return { model, keyIndex, keyName, kind: "bad_output", message: err.message };
   }
   const e = err as {
     status?: number;
@@ -164,7 +165,7 @@ function describeFailure(err: unknown, model: string, keyIndex: number): Failure
   const message = cleanMessage(e?.error?.error?.message ?? (err instanceof Error ? err.message : String(err)));
 
   const kind = classifyGroqFailure(status, code, message);
-  return { model, keyIndex, kind, status, message };
+  return { model, keyIndex, keyName, kind, status, message };
 }
 
 /**
@@ -222,11 +223,11 @@ function formatWait(ms: number): string {
   return `${Math.round(s / 3600)} hours`;
 }
 
-/** One line per (model, problem) in the server log - never the keys themselves. */
+/** Failure logs identify numbered environment variables, never key values. */
 function logFailures(failures: Failure[]) {
   const groups = new Map<string, { count: number; sample: string }>();
   for (const f of failures) {
-    const id = `${f.model} ${f.kind}${f.status ? ` (${f.status})` : ""}`;
+    const id = `${f.keyName} ${f.model} ${f.kind}${f.status ? ` (${f.status})` : ""}`;
     const g = groups.get(id) ?? { count: 0, sample: f.message };
     g.count++;
     groups.set(id, g);
@@ -238,8 +239,18 @@ function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: numb
   const has = (kind: GroqFailureKind) => failures.some((f) => f.kind === kind);
 
   if (has("organization_restricted")) {
+    const restrictedKeyNames = [...new Set(
+      failures
+        .filter((failure) => failure.kind === "organization_restricted")
+        .map((failure) => failure.keyName)
+    )].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    const displayedKeyNames = restrictedKeyNames.slice(0, 12);
+    const additionalKeys = restrictedKeyNames.length - displayedKeyNames.length;
+    const keySummary = displayedKeyNames.length > 0
+      ? ` Affected key variables: ${displayedKeyNames.join(", ")}${additionalKeys > 0 ? `, and ${additionalKeys} more (see server logs)` : ""}.`
+      : "";
     return new GroqRequestError(
-      "Groq restricted the organization behind one or more configured API keys. This is not caused by your job description. Use a key from an active organization or contact Groq Support.",
+      `Groq restricted the organization behind one or more configured API keys.${keySummary} This is not caused by your job description. Use a key from an active organization or contact Groq Support.`,
       failures
     );
   }
@@ -285,7 +296,8 @@ function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: numb
  * falling through keys and models as described at the top of this file.
  */
 export async function callGroq(options: GroqCallOptions): Promise<string> {
-  const keys = env.groqApiKeys;
+  const keyEntries = env.groqApiKeyEntries;
+  const keys = keyEntries.map(({ value }) => value);
   if (keys.length === 0) {
     throw new GroqRequestError(
       "No Groq API keys are configured. Set one or more numbered GROQ_API_KEY_n variables in the environment.",
@@ -333,6 +345,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
               failures.push({
                 model,
                 keyIndex,
+                keyName: keyEntries[keyIndex].name,
                 kind: "transient",
                 status: 408,
                 message: `Groq request exceeded its ${Math.ceil((options.maxDurationMs ?? 0) / 1000)}-second deadline.`,
@@ -377,7 +390,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
               answeredBy = model;
               return content;
             } catch (err: unknown) {
-              failure = describeFailure(err, model, keyIndex);
+              failure = describeFailure(err, model, keyIndex, keyEntries[keyIndex].name);
               failures.push(failure);
               if (failure.kind === "rate_limited") {
                 note(usageFromHeaders(keyIndex, model, (err as { headers?: Headers })?.headers, "rate_limited", failure.message));

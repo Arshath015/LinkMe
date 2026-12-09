@@ -1,18 +1,21 @@
 import "server-only";
-import { collectGroqKeys as readGroqKeys } from "@/lib/groq/keys";
+import { collectGroqKeyEntries as readGroqKeyEntries } from "@/lib/groq/keys";
 
 /**
  * Server-only environment access. Never import this from a 'use client' component -
  * the `server-only` package makes that a build-time error.
  */
 
-function collectGroqKeys(): string[] {
-  return readGroqKeys(process.env);
+function collectGroqKeyEntries() {
+  return readGroqKeyEntries(process.env);
 }
 
 export const env = {
   get groqApiKeys() {
-    return collectGroqKeys();
+    return collectGroqKeyEntries().map(({ value }) => value);
+  },
+  get groqApiKeyEntries() {
+    return collectGroqKeyEntries();
   },
   get groqModel() {
     return process.env.GROQ_MODEL || "openai/gpt-oss-120b";
