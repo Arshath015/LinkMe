@@ -9,7 +9,7 @@ import {
 import type { CandidateKnowledgeFact } from "@/lib/matching/candidate-keyword-assessment";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
 import { SuspiciousJobTextError } from "@/lib/safety/jd-guard";
-import type { JDAnalysis } from "@/lib/types";
+import type { CandidateKeywordAssessment, JDAnalysis } from "@/lib/types";
 
 const GCC_HINTS = [
   "uae", "u.a.e", "united arab emirates", "dubai", "abu dhabi", "sharjah",
@@ -123,6 +123,14 @@ function validAssessmentMap(
       false
     ) ?? []).map((assessment) => [assessment.keyword, assessment])
   );
+}
+
+function chunkKeywords(keywords: string[], size: number): string[][] {
+  const batches: string[][] = [];
+  for (let index = 0; index < keywords.length; index += size) {
+    batches.push(keywords.slice(index, index + size));
+  }
+  return batches;
 }
 
 async function assessFactBatch(
@@ -241,6 +249,7 @@ export async function analyzeJobDescription(rawText: string, knowledgeBase: Know
   if (keywords.length === 0) return { ...normalized, candidateKeywordAssessments: [] };
 
   const batches = candidateKnowledgeFactBatches(facts);
+  const keywordBatches = chunkKeywords(keywords, 8);
   let classificationSystem = CANDIDATE_ASSESSMENT_PROMPT;
   let inputForKeywords: (targetKeywords: string[]) => string;
   if (batches.length <= 1) {
@@ -250,19 +259,21 @@ export async function analyzeJobDescription(rawText: string, knowledgeBase: Know
   } else {
     const evidenceByKeyword = new Map<string, Map<string, CandidateKnowledgeFact>>();
     for (const batch of batches) {
-      const batchAssessments = await assessFactBatch(keywords, batch);
-      for (const assessment of batchAssessments) {
-        if (assessment.status === "dont-have") continue;
-        const evidence = evidenceByKeyword.get(assessment.keyword) ?? new Map();
-        for (const item of assessment.evidence) {
-          const fact = facts.find((candidate) => candidate.sourceId === item.sourceId);
-          if (!fact) continue;
-          const key = `${item.sourceId}\u0000${item.quote}`;
-          if (!evidence.has(key)) {
-            evidence.set(key, { ...fact, text: item.quote });
+      for (const keywordBatch of keywordBatches) {
+        const batchAssessments = await assessFactBatch(keywordBatch, batch);
+        for (const assessment of batchAssessments) {
+          if (assessment.status === "dont-have") continue;
+          const evidence = evidenceByKeyword.get(assessment.keyword) ?? new Map();
+          for (const item of assessment.evidence) {
+            const fact = facts.find((candidate) => candidate.sourceId === item.sourceId);
+            if (!fact) continue;
+            const key = `${item.sourceId}\u0000${item.quote}`;
+            if (!evidence.has(key)) {
+              evidence.set(key, { ...fact, text: item.quote });
+            }
           }
+          evidenceByKeyword.set(assessment.keyword, evidence);
         }
-        evidenceByKeyword.set(assessment.keyword, evidence);
       }
     }
     const candidateEvidence = keywords.flatMap((keyword) => {
@@ -277,22 +288,28 @@ export async function analyzeJobDescription(rawText: string, knowledgeBase: Know
       });
   }
 
-  const classification = await callGroqJSON<unknown>({
-    system: classificationSystem,
-    user: inputForKeywords(keywords),
-    temperature: 0.1,
-    maxDurationMs: 75_000,
-  });
-  const assessmentsByKey = validAssessmentMap(classification, keywords, facts);
-  const unresolvedKeywords = keywords.filter((keyword) => !assessmentsByKey.has(keyword));
-  if (unresolvedKeywords.length > 0) {
-    const retry = await callGroqJSON<unknown>({
-      system: `${classificationSystem}\nReturn one complete, evidence-valid assessment for every keyword in this reduced list. Do not include any other keywords.`,
-      user: inputForKeywords(unresolvedKeywords),
-      temperature: 0,
+  const assessmentsByKey = new Map<string, CandidateKeywordAssessment>();
+  for (const keywordBatch of keywordBatches) {
+    const classification = await callGroqJSON<unknown>({
+      system: classificationSystem,
+      user: inputForKeywords(keywordBatch),
+      temperature: 0.1,
       maxDurationMs: 75_000,
     });
-    for (const [keyword, assessment] of validAssessmentMap(retry, unresolvedKeywords, facts)) {
+    const batchAssessments = validAssessmentMap(classification, keywordBatch, facts);
+    const unresolvedKeywords = keywordBatch.filter((keyword) => !batchAssessments.has(keyword));
+    if (unresolvedKeywords.length > 0) {
+      const retry = await callGroqJSON<unknown>({
+        system: `${classificationSystem}\nReturn one complete, evidence-valid assessment for every keyword in this reduced list. Do not include any other keywords.`,
+        user: inputForKeywords(unresolvedKeywords),
+        temperature: 0,
+        maxDurationMs: 75_000,
+      });
+      for (const [keyword, assessment] of validAssessmentMap(retry, unresolvedKeywords, facts)) {
+        batchAssessments.set(keyword, assessment);
+      }
+    }
+    for (const [keyword, assessment] of batchAssessments) {
       assessmentsByKey.set(keyword, assessment);
     }
   }

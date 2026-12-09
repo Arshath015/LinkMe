@@ -16,7 +16,7 @@ export interface CandidateKnowledgeFact {
   text: string;
 }
 
-export const MAX_CANDIDATE_FACT_BATCH_CHARS = 48_000;
+export const MAX_CANDIDATE_FACT_BATCH_CHARS = 6_000;
 
 function cleanText(parts: (string | null | undefined)[]): string {
   return parts.map((part) => part?.trim() ?? "").filter(Boolean).join(" ").replace(/\s+/g, " ");

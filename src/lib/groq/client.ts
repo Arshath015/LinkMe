@@ -38,6 +38,8 @@ const BUILTIN_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-o
 
 /** How long we are willing to wait for a rate limit to clear before giving up. */
 const MAX_RATE_LIMIT_WAIT_MS = 15_000;
+const MIN_RETRY_MAX_TOKENS = 512;
+const MAX_TOO_LARGE_RETRIES = 5;
 
 /** Models Groq told us don't exist, remembered briefly so we stop asking. */
 const unavailableModels = new Map<string, number>();
@@ -263,7 +265,7 @@ function buildFinalError(failures: Failure[], keyCount: number, recoveryMs: numb
   }
   if (has("too_large")) {
     return new GroqRequestError(
-      "This request is too large for Groq's free-tier limit on tokens per request. Shorten the job description or additional information and try again.",
+      "Groq rejected the request because its combined input and response budget exceeds the per-request token limit. The app retried with smaller responses; if this persists, shorten unusually long Knowledge Base entries and try again.",
       failures
     );
   }
@@ -351,8 +353,10 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
           const keyName = keyEntries[keyIndex].name;
           if (quarantinedKeyNames.has(keyName)) continue;
           let failure: Failure | null = null;
+          let sizeRetries = 0;
+          let transientRetries = 0;
 
-          for (let retry = 0; retry < 2; retry++) {
+          while (true) {
             const timeout = groqAttemptTimeout(deadlineAt);
             if (timeout === null) {
               failures.push({
@@ -408,8 +412,17 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
               if (failure.kind === "rate_limited") {
                 note(usageFromHeaders(keyIndex, model, (err as { headers?: Headers })?.headers, "rate_limited", failure.message));
               }
-              // A blip is worth one quick retry on the same key; nothing else is.
-              if (failure.kind === "transient" && retry === 0) {
+              if (
+                failure.kind === "too_large" &&
+                maxTokens > MIN_RETRY_MAX_TOKENS &&
+                sizeRetries < MAX_TOO_LARGE_RETRIES
+              ) {
+                maxTokens = Math.max(MIN_RETRY_MAX_TOKENS, Math.floor(maxTokens / 2));
+                sizeRetries++;
+                continue;
+              }
+              if (failure.kind === "transient" && transientRetries === 0) {
+                transientRetries++;
                 await sleep(400);
                 continue;
               }

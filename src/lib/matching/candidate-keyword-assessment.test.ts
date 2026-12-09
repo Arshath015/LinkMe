@@ -53,6 +53,7 @@ test("candidate evidence facts include career evidence without sending profile c
 
 test("batches oversized candidate facts without dropping text or breaking exact-source validation", () => {
   const text = ("Documented engineering evidence. \u{1f680}").repeat(2_500);
+  assert.ok(text.length > 48_000);
   const facts = [{
     sourceId: "experience:long-role:details",
     sourceType: "experience" as const,

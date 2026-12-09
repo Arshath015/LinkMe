@@ -88,3 +88,61 @@ test("continues through restricted, invalid, and rate-limited keys until a later
     else process.env.GROQ_USAGE_PERSIST = savedPersist;
   }
 });
+
+test("retries an oversized Groq request with a smaller completion budget", async () => {
+  const savedKeys = Object.fromEntries(
+    Object.keys(process.env)
+      .filter((name) => /^GROQ_API_KEY_\d+$/.test(name))
+      .map((name) => [name, process.env[name]])
+  );
+  const savedPersist = process.env.GROQ_USAGE_PERSIST;
+  const savedFetch = globalThis.fetch;
+  const requestedMaxTokens: number[] = [];
+
+  for (const name of Object.keys(process.env)) {
+    if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
+  }
+  process.env.GROQ_API_KEY_1 = "adaptive-test-key";
+  process.env.GROQ_USAGE_PERSIST = "false";
+  globalThis.fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? "")) as { max_tokens: number };
+    requestedMaxTokens.push(body.max_tokens);
+    if (body.max_tokens > 1_536) {
+      return new Response(JSON.stringify({ error: { message: "Request too large for this model." } }), {
+        status: 413,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({
+      id: "chatcmpl-test",
+      object: "chat.completion",
+      created: 1,
+      model: "qwen/qwen3.8-27b",
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "smaller request succeeded" } }],
+      usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
+    }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+
+  try {
+    const result = await callGroq({
+      system: "test",
+      user: "test",
+      model: "qwen/qwen3.8-27b",
+      maxTokens: 4_096,
+      maxDurationMs: 5_000,
+    });
+    assert.equal(result, "smaller request succeeded");
+    assert.deepEqual(requestedMaxTokens, [4_096, 2_048, 1_024]);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const name of Object.keys(process.env)) {
+      if (/^GROQ_API_KEY_\d+$/.test(name)) delete process.env[name];
+    }
+    Object.assign(process.env, savedKeys);
+    if (savedPersist === undefined) delete process.env.GROQ_USAGE_PERSIST;
+    else process.env.GROQ_USAGE_PERSIST = savedPersist;
+  }
+});
