@@ -3,6 +3,13 @@ export interface GroqApiKeyEntry {
   value: string;
 }
 
+export function availableGroqKeyIndices(
+  entries: GroqApiKeyEntry[],
+  quarantinedNames: ReadonlySet<string>
+): number[] {
+  return entries.flatMap(({ name }, index) => (quarantinedNames.has(name) ? [] : [index]));
+}
+
 export function collectGroqKeyEntries(
   environment: Record<string, string | undefined>
 ): GroqApiKeyEntry[] {

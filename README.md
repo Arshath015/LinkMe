@@ -22,7 +22,9 @@ cover-letter files.
   JPG/PNG profile photo is included in Abroad/Gulf PDF and DOCX exports.
 - **Groq** (`src/lib/groq/client.ts`): server-only client that rotates across
   all configured, numbered `GROQ_API_KEY_n` keys, retrying rate limits/5xx
-  with backoff before falling back to a secondary model. Model output is
+  with backoff before falling back to a secondary model. Organization-restricted
+  or invalid keys are quarantined for 24 hours in the usage snapshot, then
+  rechecked. Model output is
   sanitized (typographic dashes/quotes normalized) before it touches any
   document. The usage panel saves Groq's latest request/token limit headers in
   persistent storage, migrates legacy snapshots, and displays the provider
@@ -140,7 +142,7 @@ before changing storage providers or redeploying.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GROQ_API_KEY_n` (numbered from 1) | Yes | All non-empty numbered keys are loaded in numeric order and rotated automatically on rate limits |
+| `GROQ_API_KEY_n` (numbered from 1) | Yes | All non-empty numbered keys are loaded in numeric order; rate limits rotate per call, and organization-restricted or invalid keys are skipped for 24 hours |
 | `GROQ_MODEL` | No (defaults to `llama-3.3-70b-versatile`) | Primary chat model |
 | `GROQ_FALLBACK_MODEL` | No (defaults to `openai/gpt-oss-120b`) | Used if the primary model fails on every key |
 | `BLOB_READ_WRITE_TOKEN` | Yes in production | Enable the Vercel Blob store integration in the project dashboard; it injects this automatically |

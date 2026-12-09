@@ -47,6 +47,33 @@ test("migrates valid entries from the legacy per-key usage snapshot", () => {
   assert.equal(Object.keys(parsed.file.entries).length, 1);
 });
 
+test("reads quarantined key names from the current snapshot and defaults old snapshots to none", () => {
+  const parsed = parseUsageFile(
+    {
+      version: 2,
+      lastModel: null,
+      entries: {},
+      quarantinedKeys: {
+        GROQ_API_KEY_59: Date.now() + 60_000,
+        GROQ_API_KEY_invalid: Date.now() + 60_000,
+      },
+    },
+    "openai/gpt-oss-120b"
+  );
+  const oldSnapshot = parseUsageFile(
+    { version: 2, lastModel: null, entries: {} },
+    "openai/gpt-oss-120b"
+  );
+  const malformedQuarantine = parseUsageFile(
+    { version: 2, lastModel: null, entries: {}, quarantinedKeys: "invalid" },
+    "openai/gpt-oss-120b"
+  );
+
+  assert.deepEqual(Object.keys(parsed.file.quarantinedKeys ?? {}), ["GROQ_API_KEY_59"]);
+  assert.deepEqual(oldSnapshot.file.quarantinedKeys, {});
+  assert.deepEqual(malformedQuarantine.file.quarantinedKeys, {});
+});
+
 test("does not migrate a legacy entry without usable rate-limit headers", () => {
   const parsed = parseUsageFile(
     {

@@ -42,9 +42,11 @@ interface UsageFile {
   /** The model that most recently answered successfully. */
   lastModel: string | null;
   entries: Record<string, KeyUsage>;
+  quarantinedKeys?: Record<string, number>;
 }
 
 const USAGE_KEY = "groq/usage.json";
+const KEY_QUARANTINE_MS = 24 * 60 * 60 * 1000;
 const VERCEL_STORAGE_WARNING =
   "Persistent Groq usage storage is unavailable. Configure BLOB_READ_WRITE_TOKEN in Vercel.";
 
@@ -58,6 +60,24 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nullableNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function validQuarantinedKeys(value: unknown): Record<string, number> {
+  if (!isRecord(value)) return {};
+  const valid: Record<string, number> = {};
+  for (const [name, until] of Object.entries(value)) {
+    if (/^GROQ_API_KEY_0*[1-9]\d*$/.test(name) && typeof until === "number" && Number.isFinite(until)) {
+      valid[name] = until;
+    }
+  }
+  return valid;
+}
+
+function activeQuarantinedKeys(
+  value: Record<string, number>,
+  now = Date.now()
+): Record<string, number> {
+  return Object.fromEntries(Object.entries(value).filter(([, until]) => until > now));
 }
 
 function isKeyUsage(value: unknown): value is KeyUsage {
@@ -88,9 +108,14 @@ export function parseUsageFile(
   raw: unknown,
   defaultModel: string
 ): { file: UsageFile; migrated: boolean } {
-  if (isUsageFile(raw)) return { file: raw, migrated: false };
+  if (isUsageFile(raw)) {
+    return {
+      file: { ...raw, quarantinedKeys: validQuarantinedKeys(raw.quarantinedKeys) },
+      migrated: false,
+    };
+  }
   if (!isRecord(raw) || "version" in raw) {
-    return { file: { version: 2, lastModel: null, entries: {} }, migrated: false };
+    return { file: { version: 2, lastModel: null, entries: {}, quarantinedKeys: {} }, migrated: false };
   }
 
   const entries: Record<string, KeyUsage> = {};
@@ -137,7 +162,7 @@ export function parseUsageFile(
 
   const latest = Object.values(entries).sort((a, b) => b.updatedAt - a.updatedAt)[0];
   return {
-    file: { version: 2, lastModel: latest?.model ?? null, entries },
+    file: { version: 2, lastModel: latest?.model ?? null, entries, quarantinedKeys: {} },
     migrated: Object.keys(entries).length > 0,
   };
 }
@@ -244,11 +269,13 @@ export function availability(entry: KeyUsage | undefined, now: number): KeyAvail
 export interface UsageSnapshot {
   lastModel: string | null;
   persistenceWarning: string | null;
+  quarantinedKeys: ReadonlySet<string>;
   get(model: string, keyIndex: number): KeyUsage | undefined;
 }
 
 /** What this server instance has seen most recently. */
 const seenHere = new Map<string, KeyUsage>();
+const quarantinedHere = new Map<string, number>();
 let lastModelHere: string | null = null;
 
 function mergeSeenHere(file: UsageFile): UsageFile {
@@ -257,6 +284,16 @@ function mergeSeenHere(file: UsageFile): UsageFile {
     if (!stored || stored.updatedAt < mine.updatedAt) file.entries[key] = mine;
   }
   if (lastModelHere) file.lastModel = lastModelHere;
+  const quarantinedKeys = activeQuarantinedKeys(file.quarantinedKeys ?? {});
+  const now = Date.now();
+  for (const [name, until] of quarantinedHere) {
+    if (until <= now) {
+      quarantinedHere.delete(name);
+      continue;
+    }
+    quarantinedKeys[name] = Math.max(quarantinedKeys[name] ?? 0, until);
+  }
+  file.quarantinedKeys = quarantinedKeys;
   return file;
 }
 
@@ -274,7 +311,11 @@ function mergeUsageFiles(current: UsageFile, incoming: UsageFile): UsageFile {
     modelUpdatedAt(current, current.lastModel) > modelUpdatedAt(incoming, incoming.lastModel)
       ? current.lastModel
       : (incoming.lastModel ?? current.lastModel);
-  return { version: 2, lastModel, entries };
+  const quarantinedKeys = activeQuarantinedKeys(current.quarantinedKeys ?? {});
+  for (const [name, until] of Object.entries(activeQuarantinedKeys(incoming.quarantinedKeys ?? {}))) {
+    quarantinedKeys[name] = Math.max(quarantinedKeys[name] ?? 0, until);
+  }
+  return { version: 2, lastModel, entries, quarantinedKeys };
 }
 
 async function readFile(): Promise<{ file: UsageFile; migrated: boolean }> {
@@ -327,7 +368,7 @@ function persistUsageFile(file: UsageFile): Promise<void> {
 }
 
 export async function readUsage(): Promise<UsageSnapshot> {
-  let file: UsageFile = { version: 2, lastModel: null, entries: {} };
+  let file: UsageFile = { version: 2, lastModel: null, entries: {}, quarantinedKeys: {} };
   let persistenceWarning = process.env.VERCEL && !env.blobToken ? VERCEL_STORAGE_WARNING : null;
   if (process.env.GROQ_USAGE_PERSIST === "false") persistenceWarning = "Usage history is not saved on this deployment.";
   if (!persistenceWarning) {
@@ -351,6 +392,7 @@ export async function readUsage(): Promise<UsageSnapshot> {
   return {
     lastModel: file.lastModel,
     persistenceWarning,
+    quarantinedKeys: new Set(Object.keys(activeQuarantinedKeys(file.quarantinedKeys ?? {}))),
     get: (model, keyIndex) => file.entries[entryKey(model, keyIndex)],
   };
 }
@@ -360,10 +402,18 @@ export async function readUsage(): Promise<UsageSnapshot> {
  * Concurrent writes can race and drop an update, but this is a low-traffic
  * personal tool and a stale entry self-heals on the next call for that key.
  */
-export async function recordUsage(updates: KeyUsage[], lastModel: string | null): Promise<void> {
-  if (updates.length === 0 && !lastModel) return;
+export async function recordUsage(
+  updates: KeyUsage[],
+  lastModel: string | null,
+  quarantinedKeyNames: string[] = []
+): Promise<void> {
+  if (updates.length === 0 && !lastModel && quarantinedKeyNames.length === 0) return;
   for (const u of updates) seenHere.set(entryKey(u.model, u.keyIndex), u);
   if (lastModel) lastModelHere = lastModel;
+  const until = Date.now() + KEY_QUARANTINE_MS;
+  for (const name of quarantinedKeyNames) {
+    if (/^GROQ_API_KEY_0*[1-9]\d*$/.test(name)) quarantinedHere.set(name, until);
+  }
   // Saves storage operations on hosts with a small monthly quota.
   if (process.env.GROQ_USAGE_PERSIST === "false") return;
   if (process.env.VERCEL && !env.blobToken) {

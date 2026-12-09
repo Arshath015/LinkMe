@@ -9,6 +9,7 @@ import {
   usageFromHeaders,
   type KeyUsage,
 } from "./usage";
+import { availableGroqKeyIndices } from "./keys";
 
 /**
  * Server-side Groq client with multi-key rotation and model fallback.
@@ -185,11 +186,11 @@ type LatestUsage = (model: string, keyIndex: number) => KeyUsage | undefined;
  * current quota. A random starting point spreads requests without relying on
  * in-memory state, which serverless instances don't share.
  */
-function orderKeys(keyCount: number, model: string, latest: LatestUsage): number[] {
+function orderKeys(keyIndices: number[], model: string, latest: LatestUsage): number[] {
   const now = Date.now();
-  const offset = Math.floor(Math.random() * keyCount);
-  const scored = Array.from({ length: keyCount }, (_, i) => {
-    const keyIndex = (offset + i) % keyCount;
+  const offset = Math.floor(Math.random() * keyIndices.length);
+  const scored = Array.from({ length: keyIndices.length }, (_, i) => {
+    const keyIndex = keyIndices[(offset + i) % keyIndices.length];
     const a = availability(latest(model, keyIndex), now);
     const blocked = a.blockedUntil !== null || (a.requests !== null && a.requests < 1);
     return { keyIndex, position: i, blocked, blockedUntil: a.blockedUntil ?? Infinity, tokens: a.tokens ?? Infinity };
@@ -203,13 +204,13 @@ function orderKeys(keyCount: number, model: string, latest: LatestUsage): number
   return scored.map((s) => s.keyIndex);
 }
 
-function soonestRecoveryMs(models: string[], keyCount: number, latest: LatestUsage): number | null {
+function soonestRecoveryMs(models: string[], keyIndices: number[], latest: LatestUsage): number | null {
   const now = Date.now();
   let soonest: number | null = null;
   for (const model of models) {
     if (isUnavailable(model)) continue;
-    for (let k = 0; k < keyCount; k++) {
-      const until = availability(latest(model, k), now).blockedUntil;
+    for (const keyIndex of keyIndices) {
+      const until = availability(latest(model, keyIndex), now).blockedUntil;
       if (until !== null && (soonest === null || until < soonest)) soonest = until;
     }
   }
@@ -307,6 +308,20 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
 
   const models = candidateModels(options.model);
   const usage = await readUsage();
+  const quarantinedKeyNames = new Set(usage.quarantinedKeys);
+  const keyIndices = availableGroqKeyIndices(keyEntries, quarantinedKeyNames);
+  if (keyIndices.length === 0) {
+    const skippedNames = keyEntries
+      .filter(({ name }) => quarantinedKeyNames.has(name))
+      .map(({ name }) => name);
+    const shownNames = skippedNames.slice(0, 12);
+    const omittedNames = skippedNames.length - shownNames.length;
+    const keySummary = ` Skipped key variables: ${shownNames.join(", ")}${omittedNames > 0 ? `, and ${omittedNames} more` : ""}.`;
+    throw new GroqRequestError(
+      `No healthy Groq API keys are currently available.${keySummary} They will be rechecked after 24 hours. Add a key from an active organization.`,
+      []
+    );
+  }
   const updates = new Map<string, KeyUsage>();
   const perKeyLatest: LatestUsage = (model, keyIndex) =>
     updates.get(`${model}#${keyIndex}`) ?? usage.get(model, keyIndex);
@@ -319,7 +334,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
   };
 
   const failures: Failure[] = [];
-  const restrictedKeys = new Set<number>();
+  const newlyQuarantinedKeyNames = new Set<string>();
   let answeredBy: string | null = null;
   let deadlineExceeded = false;
   const deadlineAt =
@@ -335,8 +350,9 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
         let maxTokens = options.maxTokens ?? 4096;
         let badOutputs = 0;
 
-        for (const keyIndex of orderKeys(keys.length, model, latest)) {
-          if (restrictedKeys.has(keyIndex)) continue;
+        for (const keyIndex of orderKeys(keyIndices, model, latest)) {
+          const keyName = keyEntries[keyIndex].name;
+          if (quarantinedKeyNames.has(keyName)) continue;
           let failure: Failure | null = null;
 
           for (let retry = 0; retry < 2; retry++) {
@@ -406,8 +422,9 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
 
           if (deadlineExceeded) break requestPass;
           if (!failure) continue;
-          if (failure.kind === "organization_restricted") {
-            restrictedKeys.add(keyIndex);
+          if (failure.kind === "organization_restricted" || failure.kind === "auth") {
+            quarantinedKeyNames.add(failure.keyName);
+            newlyQuarantinedKeyNames.add(failure.keyName);
             continue;
           }
           if (failure.kind === "bad_request") {
@@ -433,7 +450,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
       // Nothing answered. If the only thing in the way is rate limits that
       // clear within a few seconds, wait for the first one and go again.
       if (pass > 0 || !failures.some((f) => f.kind === "rate_limited")) break;
-      const wait = soonestRecoveryMs(models, keys.length, latest);
+      const wait = soonestRecoveryMs(models, keyIndices, latest);
       if (wait === null || wait > MAX_RATE_LIMIT_WAIT_MS) break;
       await sleep(wait + 250);
     }
@@ -441,7 +458,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
     logFailures(failures);
     throw err;
   } finally {
-    await recordUsage([...updates.values()], answeredBy);
+    await recordUsage([...updates.values()], answeredBy, [...newlyQuarantinedKeyNames]);
   }
 
   logFailures(failures);
@@ -451,7 +468,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
       failures
     );
   }
-  throw buildFinalError(failures, keys.length, soonestRecoveryMs(models, keys.length, latest));
+  throw buildFinalError(failures, keyIndices.length, soonestRecoveryMs(models, keyIndices, latest));
 }
 
 /**
