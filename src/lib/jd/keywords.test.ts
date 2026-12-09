@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizeJdAnalysisKeywords, uniqueJdKeywords } from "@/lib/jd/keywords";
+import {
+  atsAlignmentKeywords,
+  normalizeJdAnalysisKeywords,
+  splitJdKeywordsByEvidence,
+  uniqueJdKeywords,
+} from "@/lib/jd/keywords";
 import type { JDAnalysis } from "@/lib/types";
 
 test("deduplicates JD aliases and separates the cloud-infrastructure concept", () => {
@@ -39,6 +44,69 @@ test("removes duplicate aliases across JD required and ATS keyword lists", () =>
   const normalized = normalizeJdAnalysisKeywords(analysis);
   assert.deepEqual(normalized.requiredSkills, ["Google Cloud Platform (GCP)", "English proficiency C1"]);
   assert.deepEqual(normalized.atsKeywords, ["Kubernetes"]);
+});
+
+test("keeps schedule and generic support phrases out of ATS alignment", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "Support Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "domestic",
+    responsibilities: [],
+    requiredSkills: [
+      "Azure Cloud Assistance",
+      "Microsoft Azure",
+      "Azure Fundamentals",
+      "Customer Support",
+      "Escalation Management",
+      "Communication Skills",
+      "Cloud Technical Support",
+      "Customer Operations",
+      "technical support",
+      "IT helpdesk",
+      "rotational shifts",
+      "night shifts",
+      "rotational week offs",
+      "phone",
+      "escalation",
+      "verbal communication",
+      "written communication",
+    ],
+    preferredSkills: ["weekend shifts", "Kubernetes"],
+    atsKeywords: ["phone escalation", "shift flexibility", "Troubleshooting"],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+  assert.deepEqual(normalized.requiredSkills, [
+    "Azure Cloud Assistance",
+    "Microsoft Azure",
+    "Azure Fundamentals",
+  ]);
+  assert.deepEqual(normalized.preferredSkills, ["Kubernetes"]);
+  assert.deepEqual(normalized.atsKeywords, ["Troubleshooting"]);
+  assert.deepEqual(atsAlignmentKeywords(analysis), [
+    "Azure Cloud Assistance",
+    "Microsoft Azure",
+    "Azure Fundamentals",
+    "Troubleshooting",
+  ]);
+});
+
+test("routes evidence-backed keywords to review instead of the missing list", () => {
+  assert.deepEqual(
+    splitJdKeywordsByEvidence(
+      ["Microsoft Azure", "Azure Cloud Assistance", "Customer Support", "Azure Fundamentals"],
+      [],
+      ["Microsoft Azure", "Azure Cloud Assistance"]
+    ),
+    {
+      missing: ["Azure Fundamentals"],
+      evidenceReview: ["Microsoft Azure", "Azure Cloud Assistance"],
+    }
+  );
 });
 
 test("deduplicates cached alias variants when an analysis is restored", () => {

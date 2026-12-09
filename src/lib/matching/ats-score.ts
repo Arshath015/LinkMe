@@ -2,7 +2,7 @@ import "server-only";
 import type { ResolvedResume } from "@/lib/resume/resolve";
 import type { JDAnalysis } from "@/lib/types";
 import { callGroqJSON } from "@/lib/groq/client";
-import { uniqueJdKeywords } from "@/lib/jd/keywords";
+import { atsAlignmentKeywords } from "@/lib/jd/keywords";
 
 export interface AtsResult {
   score: number; // 0-100
@@ -251,7 +251,7 @@ export function keywordMatches(haystack: string, keyword: string): boolean {
 /** Deterministic keyword coverage - fast, reproducible, no LLM call needed. */
 export function computeAtsScore(resume: ResolvedResume, jd: JDAnalysis): AtsResult {
   const haystack = flattenResumeText(resume);
-  const allKeywords = uniqueJdKeywords([...jd.atsKeywords, ...jd.requiredSkills]).map(normalizeKeyword);
+  const allKeywords = atsAlignmentKeywords(jd).map(normalizeKeyword);
 
   const matched: string[] = [];
   const missing: string[] = [];

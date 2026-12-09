@@ -71,6 +71,56 @@ export function uniqueJdKeywords(keywords: string[]): string[] {
   return [...unique.values()].map(({ label }) => label);
 }
 
+const NON_ATS_KEYWORD_PATTERNS = [
+  /^(?:(?:cloud|customer|client|technical|it)\s+)*(?:support|service|help\s*desk|helpdesk)(?:\s+(?:skills?|operations))?$/,
+  /^(?:(?:verbal|written|oral)\s+(?:and\s+)?)*(?:communication)(?:\s+(?:skills?|abilities?))?$/,
+  /^(?:(?:phone|telephone|call|customer|client|technical|support)\s+)*(?:escalation|escalations)(?:\s+(?:management|handling|resolution))?$/,
+  /^(?:phone|telephone|call|email|chat|live chat)(?:\s+(?:support|handling|communication|escalation))?$/,
+  /^(?:(?:rotational|rotating|night|day|evening|weekend|weeknight)\s+)?shifts?$/,
+  /^(?:(?:rotational|rotating)\s+)?week\s+offs?$/,
+  /^(?:shift\s+)?(?:flexibility|availability)$/,
+  /^(?:work\s+)?availability$/,
+  /^(?:work\s+)?schedules?$/,
+];
+
+const NON_ATS_KEYWORDS = new Set([
+  "customer operations",
+  "customer handling",
+  "client satisfaction",
+  "customer care",
+  "interpersonal skills",
+  "issue resolution",
+]);
+
+export function isAtsAlignmentKeyword(keyword: string): boolean {
+  const key = canonicalJdKeywordKey(keyword);
+  return Boolean(key) &&
+    !NON_ATS_KEYWORDS.has(key) &&
+    !NON_ATS_KEYWORD_PATTERNS.some((pattern) => pattern.test(key));
+}
+
+export function atsAlignmentKeywords(
+  analysis: Pick<JDAnalysis, "requiredSkills" | "atsKeywords">
+): string[] {
+  return uniqueJdKeywords([...analysis.requiredSkills, ...analysis.atsKeywords]).filter(isAtsAlignmentKeyword);
+}
+
+export function splitJdKeywordsByEvidence(
+  keywords: string[],
+  autoIncluded: string[],
+  evidenceKeywords: string[]
+): { missing: string[]; evidenceReview: string[] } {
+  const autoIncludedKeys = new Set(autoIncluded.map(canonicalJdKeywordKey));
+  const evidenceKeys = new Set(evidenceKeywords.map(canonicalJdKeywordKey));
+  const unresolved = uniqueJdKeywords(keywords).filter(
+    (keyword) => isAtsAlignmentKeyword(keyword) && !autoIncludedKeys.has(canonicalJdKeywordKey(keyword))
+  );
+  return {
+    missing: unresolved.filter((keyword) => !evidenceKeys.has(canonicalJdKeywordKey(keyword))),
+    evidenceReview: unresolved.filter((keyword) => evidenceKeys.has(canonicalJdKeywordKey(keyword))),
+  };
+}
+
 export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
   const allLabels = new Map(
     uniqueJdKeywords([...analysis.requiredSkills, ...analysis.preferredSkills, ...analysis.atsKeywords]).map(
@@ -81,16 +131,16 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
   const autoIncludedSkills = uniqueJdKeywords(analysis.autoIncludedSkills ?? [])
     .map((keyword) => allLabels.get(canonicalJdKeywordKey(keyword)))
     .filter((keyword): keyword is string => typeof keyword === "string" && !availabilityTerms.test(keyword));
-  const requiredSkills = uniqueJdKeywords(analysis.requiredSkills).map(
+  const requiredSkills = uniqueJdKeywords(analysis.requiredSkills).filter(isAtsAlignmentKeyword).map(
     (keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword
   );
   const requiredKeys = new Set(requiredSkills.map(canonicalJdKeywordKey));
-  const preferredSkills = uniqueJdKeywords(analysis.preferredSkills)
+  const preferredSkills = uniqueJdKeywords(analysis.preferredSkills).filter(isAtsAlignmentKeyword)
     .map((keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword)
     .filter((keyword) => !requiredKeys.has(canonicalJdKeywordKey(keyword)));
   const knownKeys = new Set([...requiredSkills, ...preferredSkills].map(canonicalJdKeywordKey));
   const atsKeywords = uniqueJdKeywords(analysis.atsKeywords).filter(
-    (keyword) => !knownKeys.has(canonicalJdKeywordKey(keyword))
+    (keyword) => isAtsAlignmentKeyword(keyword) && !knownKeys.has(canonicalJdKeywordKey(keyword))
   );
   const yearsExperienceRequired =
     typeof analysis.yearsExperienceRequired === "number" &&

@@ -54,6 +54,9 @@ export function KeywordClaimer({
   track,
   missing,
   weak = [],
+  evidenceReview = [],
+  missingTitle,
+  evidenceReviewTitle,
   claimed,
   onClaimed,
   onPendingChange,
@@ -63,6 +66,9 @@ export function KeywordClaimer({
   track: ResumeTrack;
   missing: string[];
   weak?: string[];
+  evidenceReview?: string[];
+  missingTitle?: string;
+  evidenceReviewTitle?: string;
   claimed: string[];
   onClaimed: (results: ClaimResult[]) => void;
   onPendingChange?: (hasPendingSelection: boolean) => void;
@@ -144,13 +150,25 @@ export function KeywordClaimer({
   }, [kb]);
 
   const claimedSet = new Set(claimed.map(canonicalJdKeywordKey));
-  const unclaimed = uniqueJdKeywords(missing).filter(
+  const missingUnclaimed = uniqueJdKeywords(missing).filter(
     (keyword) => !claimedSet.has(canonicalJdKeywordKey(keyword))
   );
+  const evidenceReviewUnclaimed = uniqueJdKeywords(evidenceReview).filter(
+    (keyword) => !claimedSet.has(canonicalJdKeywordKey(keyword))
+  );
+  const unclaimed = uniqueJdKeywords([...missingUnclaimed, ...evidenceReviewUnclaimed]);
   const visibleClaimed = uniqueJdKeywords(claimed);
   const weakSet = new Set(weak.map(canonicalJdKeywordKey));
-  const chosen = selected.filter((keyword) => unclaimed.includes(keyword));
+  const unclaimedKeys = new Set(unclaimed.map(canonicalJdKeywordKey));
+  const chosen = selected.filter((keyword) => unclaimedKeys.has(canonicalJdKeywordKey(keyword)));
   const needsContextSet = new Set(needsContext.map((keyword) => keyword.toLowerCase()));
+
+  function evidenceForKeyword(keyword: string): KnowledgeBaseEvidence[] {
+    const key = canonicalJdKeywordKey(keyword);
+    return evidenceByKeyword[keyword] ??
+      Object.entries(evidenceByKeyword).find(([candidate]) => canonicalJdKeywordKey(candidate) === key)?.[1] ??
+      [];
+  }
 
   function hasValidProjectSelection(keyword: string, experienceId: string): boolean {
     return hasValidExperienceProjectSelection(
@@ -360,44 +378,107 @@ export function KeywordClaimer({
     }
   }
 
-  if (missing.length === 0 && claimed.length === 0) {
+  if (missing.length === 0 && evidenceReview.length === 0 && claimed.length === 0) {
     return <p className="text-sm text-muted-foreground">{emptyText}</p>;
   }
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap gap-1.5">
-        {unclaimed.map((keyword) => {
-          const isSelected = chosen.includes(keyword);
-          return (
-            <button
-              key={keyword}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() => toggle(keyword)}
-              className={cn(
-                "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
-                isSelected
-                  ? "border-primary bg-primary text-primary-foreground"
-                  : "border-border bg-secondary text-secondary-foreground hover:border-primary"
-              )}
+      {missingUnclaimed.length > 0 && missingTitle && (
+        <p className="text-xs font-medium text-muted-foreground">{missingTitle}</p>
+      )}
+      {(missingUnclaimed.length > 0 || visibleClaimed.length > 0) && (
+        <div className="flex flex-wrap gap-1.5">
+          {missingUnclaimed.map((keyword) => {
+            const isSelected = chosen.includes(keyword);
+            return (
+              <button
+                key={keyword}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => toggle(keyword)}
+                className={cn(
+                  "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
+                  isSelected
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-secondary text-secondary-foreground hover:border-primary"
+                )}
+              >
+                {isSelected && "✓ "}
+                {weakSet.has(canonicalJdKeywordKey(keyword)) && "Skills only: "}
+                {keyword}
+              </button>
+            );
+          })}
+          {visibleClaimed.map((keyword) => (
+            <span
+              key={`done-${keyword}`}
+              className="rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-xs text-foreground"
             >
-              {isSelected && "✓ "}
-              {weakSet.has(canonicalJdKeywordKey(keyword)) && "Skills only: "}
+              {"✓ "}
               {keyword}
-            </button>
-          );
-        })}
-        {visibleClaimed.map((keyword) => (
-          <span
-            key={`done-${keyword}`}
-            className="rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-xs text-foreground"
-          >
-            {"✓ "}
-            {keyword}
-          </span>
-        ))}
-      </div>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {evidenceReviewUnclaimed.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {evidenceReviewTitle && (
+            <p className="text-xs font-medium text-muted-foreground">{evidenceReviewTitle}</p>
+          )}
+          {evidenceReviewUnclaimed.map((keyword) => {
+            const matches = evidenceForKeyword(keyword);
+            const isSelected = chosen.includes(keyword);
+            return (
+              <div key={`evidence-${keyword}`} className="rounded-md border border-border px-3 py-2">
+                <button
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => toggle(keyword)}
+                  className={cn(
+                    "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
+                    isSelected
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-secondary text-secondary-foreground hover:border-primary"
+                  )}
+                >
+                  {isSelected && "✓ "}
+                  {keyword}
+                </button>
+                {matches.length > 0 && (
+                  <details className="mt-2">
+                    <summary className="cursor-pointer text-sm">
+                      {matches.length} source{matches.length === 1 ? "" : "s"}
+                    </summary>
+                    <ul className="mt-2 flex flex-col gap-2">
+                      {matches.map((match) => (
+                        <li key={match.id} className="text-xs">
+                          <strong>{match.sourceLabel}</strong>
+                          <span className="text-muted-foreground">
+                            {" "}({match.sourceType.replace("-", " ")}{match.strength === "related" ? ", partial match" : ""})
+                          </span>
+                          <p className="mt-0.5 whitespace-pre-wrap">{match.text}</p>
+                          {(match.relatedProjectLabels?.length ?? 0) > 0 && (
+                            <p className="mt-0.5 text-muted-foreground">
+                              Linked projects: {match.relatedProjectLabels?.join(", ")}
+                            </p>
+                          )}
+                          {(match.relatedExperienceLabels?.length ?? 0) > 0 && (
+                            <p className="mt-0.5 text-muted-foreground">
+                              Linked experience: {match.relatedExperienceLabels?.join(", ")}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {unclaimed.length > 0 && !configuring && (
         <div className="flex flex-wrap items-center gap-3">
@@ -422,44 +503,6 @@ export function KeywordClaimer({
                   : "Select all"}
             </button>
           )}
-        </div>
-      )}
-
-      {unclaimed.some((keyword) => (evidenceByKeyword[keyword] ?? []).length > 0) && (
-        <div className="flex flex-col gap-2">
-          <p className="text-xs font-medium text-muted-foreground">Knowledge Base evidence to review</p>
-          {unclaimed.map((keyword) => {
-            const matches = evidenceByKeyword[keyword] ?? [];
-            if (matches.length === 0) return null;
-            return (
-              <details key={`evidence-${keyword}`} className="rounded-md border border-border px-3 py-2">
-                <summary className="cursor-pointer text-sm">
-                  {keyword}: {matches.length} source{matches.length === 1 ? "" : "s"}
-                </summary>
-                <ul className="mt-2 flex flex-col gap-2">
-                  {matches.map((match) => (
-                    <li key={match.id} className="text-xs">
-                      <strong>{match.sourceLabel}</strong>
-                      <span className="text-muted-foreground">
-                        {" "}({match.sourceType.replace("-", " ")}{match.strength === "related" ? ", partial match" : ""})
-                      </span>
-                      <p className="mt-0.5 whitespace-pre-wrap">{match.text}</p>
-                      {(match.relatedProjectLabels?.length ?? 0) > 0 && (
-                        <p className="mt-0.5 text-muted-foreground">
-                          Linked projects: {match.relatedProjectLabels?.join(", ")}
-                        </p>
-                      )}
-                      {(match.relatedExperienceLabels?.length ?? 0) > 0 && (
-                        <p className="mt-0.5 text-muted-foreground">
-                          Linked experience: {match.relatedExperienceLabels?.join(", ")}
-                        </p>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            );
-          })}
         </div>
       )}
 

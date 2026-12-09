@@ -9,6 +9,7 @@ import { computeAtsScore } from "@/lib/matching/ats-score";
 import {
   addApprovedEvidenceToResume,
   buildRequirementGapAnalysis,
+  evidenceByJdKeyword,
   findKnowledgeBaseEvidence,
 } from "@/lib/matching/evidence";
 import {
@@ -136,6 +137,26 @@ test("separates skill-list evidence from documented experience and unrelated gap
   assert.equal(gap.requiredSkills[1].evidence[0].sourceType, "education");
   assert.equal(gap.requiredSkills[2].status, "missing");
   assert.deepEqual(gap.requiredSkills[2].evidence, []);
+});
+
+test("keeps generic duties and work conditions out of requirement evidence review", () => {
+  const kb = knowledgeBase();
+  kb.skills = [{
+    category: "Cloud",
+    domains: ["default"],
+    items: ["Azure Cloud Assistance", "Microsoft Azure"],
+  }];
+  const analysis = jd({
+    requiredSkills: ["Azure Cloud Assistance", "Customer Support", "Rotational Shifts"],
+    atsKeywords: ["Microsoft Azure", "Phone", "Night Shifts"],
+  });
+
+  const gap = buildRequirementGapAnalysis(kb, analysis);
+  assert.deepEqual(gap.requiredSkills.map((item) => item.requirement), ["Azure Cloud Assistance"]);
+  assert.deepEqual(
+    Object.keys(evidenceByJdKeyword(kb, analysis)),
+    ["Azure Cloud Assistance", "Microsoft Azure"]
+  );
 });
 
 test("tags and project labels alone do not prove a required skill", () => {

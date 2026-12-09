@@ -78,13 +78,56 @@ test("automatically includes transferable JD skills only in Key Skills", () => {
 
   assert.deepEqual(autoIncludedSkillKeywords(kb, jd), jd.autoIncludedSkills);
   const coverage = knowledgeBaseCoverage(kb, jd);
-  assert.deepEqual(coverage.weak, jd.autoIncludedSkills);
-  assert.deepEqual(coverage.missing, ["Shift flexibility"]);
+  assert.deepEqual(coverage.weak, ["Troubleshooting"]);
+  assert.deepEqual(coverage.missing, []);
 
   const resume = topUpSkillsFromKnowledgeBase(emptyResume, jd, kb);
   const coreCompetencies = resume.skills.find((skill) => skill.category === "Core Competencies");
   assert.deepEqual(coreCompetencies?.items.split(/,\s*/), jd.autoIncludedSkills);
   assert.deepEqual(resume.experience, []);
+});
+
+test("excludes generic job duties from alignment while retaining evidence-backed Azure terms", () => {
+  const kb = createEmptyKnowledgeBase();
+  kb.skills = [{
+    category: "Cloud and DevOps",
+    domains: ["default"],
+    items: ["Azure Cloud Assistance", "Microsoft Azure"],
+  }];
+  const jdAnalysis: JDAnalysis = {
+    ...job,
+    requiredSkills: [
+      "Azure Cloud Assistance",
+      "Microsoft Azure",
+      "Azure Fundamentals",
+      "Customer Support",
+      "Communication Skills",
+      "Rotational Shifts",
+      "Phone",
+    ],
+    atsKeywords: [
+      "Cloud Technical Support",
+      "IT helpdesk",
+      "Escalation Management",
+      "Night Shifts",
+      "Rotational Week Offs",
+    ],
+  };
+
+  const coverage = knowledgeBaseCoverage(kb, jdAnalysis);
+  assert.deepEqual(coverage.weak, ["Azure Cloud Assistance", "Microsoft Azure"]);
+  assert.deepEqual(coverage.missing, ["Azure Fundamentals"]);
+
+  const resume = {
+    ...emptyResume,
+    skills: [{
+      category: "Cloud and DevOps",
+      items: "Azure Cloud Assistance, Microsoft Azure",
+    }],
+  };
+  const score = computeAtsScore(resume, jdAnalysis);
+  assert.deepEqual(score.matchedKeywords, ["azure cloud assistance", "microsoft azure"]);
+  assert.deepEqual(score.missingKeywords, ["azure fundamentals"]);
 });
 
 test("ATS scoring counts acronym and expanded-form aliases only once", () => {

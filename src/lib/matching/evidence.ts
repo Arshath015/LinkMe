@@ -1,4 +1,4 @@
-import { canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
+import { atsAlignmentKeywords, canonicalJdKeywordKey, isAtsAlignmentKeyword, uniqueJdKeywords } from "@/lib/jd/keywords";
 import { keywordMatches } from "@/lib/matching/ats-score";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
@@ -424,8 +424,8 @@ export function buildRequirementGapAnalysis(kb: KnowledgeBase, jd: JDAnalysis): 
     : null;
 
   return {
-    requiredSkills: uniqueJdKeywords(jd.requiredSkills).map(assessSkill),
-    preferredSkills: uniqueJdKeywords(jd.preferredSkills).map(assessSkill),
+    requiredSkills: uniqueJdKeywords(jd.requiredSkills).filter(isAtsAlignmentKeyword).map(assessSkill),
+    preferredSkills: uniqueJdKeywords(jd.preferredSkills).filter(isAtsAlignmentKeyword).map(assessSkill),
     responsibilities: jd.responsibilities.map((item) => assessRequirement(visible, item)),
     yearsExperience: years,
     education: (jd.educationRequirements ?? []).map((item) =>
@@ -442,7 +442,7 @@ export function evidenceByJdKeyword(
   jd: JDAnalysis
 ): Record<string, KnowledgeBaseEvidence[]> {
   return Object.fromEntries(
-    uniqueJdKeywords([...jd.requiredSkills, ...jd.preferredSkills, ...jd.atsKeywords]).map((keyword) => [
+    uniqueJdKeywords([...atsAlignmentKeywords(jd), ...jd.preferredSkills.filter(isAtsAlignmentKeyword)]).map((keyword) => [
       keyword,
       findKnowledgeBaseEvidence(kb, keyword),
     ])

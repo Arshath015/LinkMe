@@ -49,7 +49,13 @@ import {
   type KnowledgeBaseTrack,
   type ResumeTrack,
 } from "@/lib/knowledge-base/types";
-import { canonicalJdKeywordKey, normalizeJdAnalysisKeywords, uniqueJdKeywords } from "@/lib/jd/keywords";
+import {
+  canonicalJdKeywordKey,
+  isAtsAlignmentKeyword,
+  normalizeJdAnalysisKeywords,
+  splitJdKeywordsByEvidence,
+  uniqueJdKeywords,
+} from "@/lib/jd/keywords";
 
 /** Result of the "check ATS alignment" step, kept so generating reuses it. */
 interface Analysis {
@@ -240,12 +246,17 @@ function displayKeywords(keywords: string[], jd: JDAnalysis): string[] {
 
 function normalizeAnalysisSnapshot(value: Analysis): Analysis {
   const jdAnalysis = normalizeJdAnalysisKeywords(value.jdAnalysis);
-  const covered = uniqueJdKeywords(value.covered);
+  const covered = uniqueJdKeywords(value.covered).filter(isAtsAlignmentKeyword);
   const coveredKeys = new Set(covered.map(canonicalJdKeywordKey));
-  const weak = uniqueJdKeywords(value.weak).filter((keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword)));
+  const weak = uniqueJdKeywords(value.weak).filter(
+    (keyword) => isAtsAlignmentKeyword(keyword) && !coveredKeys.has(canonicalJdKeywordKey(keyword))
+  );
   const weakKeys = new Set(weak.map(canonicalJdKeywordKey));
   const missing = uniqueJdKeywords(value.missing).filter(
-    (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword)) && !weakKeys.has(canonicalJdKeywordKey(keyword))
+    (keyword) =>
+      isAtsAlignmentKeyword(keyword) &&
+      !coveredKeys.has(canonicalJdKeywordKey(keyword)) &&
+      !weakKeys.has(canonicalJdKeywordKey(keyword))
   );
   return {
     ...value,
@@ -261,7 +272,7 @@ function normalizeGenerationRecord(value: GenerationRecord): GenerationRecord {
   return {
     ...value,
     jdAnalysis: normalizeJdAnalysisKeywords(value.jdAnalysis),
-    missingKeywords: uniqueJdKeywords(value.missingKeywords),
+    missingKeywords: uniqueJdKeywords(value.missingKeywords).filter(isAtsAlignmentKeyword),
   };
 }
 
@@ -1090,32 +1101,32 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                   </>
                 );
               })()}
-              <div>
-                <SectionLabel>Missing or weakly represented</SectionLabel>
-                <div className="mt-2">
+              {(() => {
+                const review = splitJdKeywordsByEvidence(
+                  [...analysis.weak, ...analysis.missing],
+                  analysis.autoIncluded ?? [],
+                  Object.entries(analysis.evidenceByKeyword ?? {})
+                    .filter(([, evidence]) => evidence.length > 0)
+                    .map(([keyword]) => keyword)
+                );
+                const weakKeys = new Set(analysis.weak.map(canonicalJdKeywordKey));
+                return (
                   <KeywordClaimer
                     key={analysis.track}
                     track={analysis.track}
-                    missing={[...analysis.weak, ...analysis.missing].filter(
-                      (keyword) =>
-                        !(analysis.autoIncluded ?? []).some(
-                          (included) => canonicalJdKeywordKey(included) === canonicalJdKeywordKey(keyword)
-                        )
-                    )}
-                    weak={analysis.weak.filter(
-                      (keyword) =>
-                        !(analysis.autoIncluded ?? []).some(
-                          (included) => canonicalJdKeywordKey(included) === canonicalJdKeywordKey(keyword)
-                        )
-                    )}
+                    missing={review.missing}
+                    weak={review.missing.filter((keyword) => weakKeys.has(canonicalJdKeywordKey(keyword)))}
+                    evidenceReview={review.evidenceReview}
+                    missingTitle="Missing or weakly represented"
+                    evidenceReviewTitle="Knowledge Base evidence to review"
                     evidenceByKeyword={analysis.evidenceByKeyword}
                     claimed={confirmed}
                     onClaimed={onConfirmedBeforeGenerating}
                     onPendingChange={setPendingKeywordConfirmation}
-                    emptyText="Existing experience, projects, or education support every analyzed keyword."
+                    emptyText="No missing keywords need review."
                   />
-                </div>
-              </div>
+                );
+              })()}
               {(analysis.autoIncluded ?? []).length > 0 && (
                 <div>
                   <SectionLabel>Will be included in Key Skills</SectionLabel>

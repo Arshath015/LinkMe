@@ -39,7 +39,10 @@ cover-letter files.
   coverage, skill recovery, and generated output. For a generated resume, users can
   review eligible Knowledge Base records for missing keywords and explicitly add
   selected source content; approved source references remain attached to the saved
-  resume for traceability.
+  resume for traceability. Schedule/availability conditions, communication channels,
+  and generic customer-service/support/communication duties are excluded from ATS
+  alignment. Unresolved keywords with Knowledge Base evidence are routed to a
+  separate review group instead of being duplicated in the missing-keyword list.
   Existing contextual evidence is matched
   semantically where appropriate; a factual clarification is requested only
   when the selected placement has no supporting evidence. Education may support

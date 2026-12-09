@@ -1,6 +1,6 @@
 import "server-only";
 import { callGroqJSON } from "@/lib/groq/client";
-import { canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
+import { atsAlignmentKeywords, canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
 import { educationMaySupportKeyword, keywordAppearsLiterally, keywordMatches } from "@/lib/matching/ats-score";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
 import type { JDAnalysis, ResolvedResume, ResumeContent } from "@/lib/types";
@@ -20,7 +20,7 @@ import { findKnowledgeBaseEvidence } from "@/lib/matching/evidence";
 
 /** The JD's scannable keywords, de-duplicated, in their original casing. */
 export function jdKeywords(jd: JDAnalysis): string[] {
-  return uniqueJdKeywords([...jd.requiredSkills, ...jd.atsKeywords]);
+  return atsAlignmentKeywords(jd);
 }
 
 export interface Coverage {
