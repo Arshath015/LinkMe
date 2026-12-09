@@ -3,7 +3,13 @@ import { test } from "node:test";
 import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
 import { computeAtsScore } from "@/lib/matching/ats-score";
 import { canonicalJdKeywordKey } from "@/lib/jd/keywords";
-import { autoIncludedSkillKeywords, knowledgeBaseCoverage, topUpSkillsFromKnowledgeBase } from "@/lib/matching/claim";
+import {
+  applyClaim,
+  autoIncludedSkillKeywords,
+  findClaimEvidence,
+  knowledgeBaseCoverage,
+  topUpSkillsFromKnowledgeBase,
+} from "@/lib/matching/claim";
 import type { JDAnalysis, ResolvedResume } from "@/lib/types";
 
 const emptyResume: ResolvedResume = {
@@ -128,6 +134,22 @@ test("excludes generic job duties from alignment while retaining evidence-backed
   const score = computeAtsScore(resume, jdAnalysis);
   assert.deepEqual(score.matchedKeywords, ["azure cloud assistance", "microsoft azure"]);
   assert.deepEqual(score.missingKeywords, ["azure fundamentals"]);
+});
+
+test("uses existing Knowledge Base evidence in Skills without changing experience", async () => {
+  const kb = createEmptyKnowledgeBase();
+  kb.skills = [{ category: "Cloud and DevOps", domains: ["default"], items: ["Microsoft Azure"] }];
+
+  assert.equal(findClaimEvidence(kb, "Microsoft Azure", { type: "general" }).supported, true);
+
+  const result = await applyClaim(kb, {
+    keywords: ["Microsoft Azure"],
+    target: { type: "general" },
+  });
+
+  assert.equal(result.where, "Skills");
+  assert.deepEqual(kb.experience, []);
+  assert.deepEqual(kb.skills[0].items, ["Microsoft Azure"]);
 });
 
 test("ATS scoring counts acronym and expanded-form aliases only once", () => {

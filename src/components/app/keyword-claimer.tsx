@@ -170,6 +170,10 @@ export function KeywordClaimer({
       [];
   }
 
+  function hasKnowledgeBaseEvidence(keyword: string): boolean {
+    return evidenceForKeyword(keyword).length > 0;
+  }
+
   function hasValidProjectSelection(keyword: string, experienceId: string): boolean {
     return hasValidExperienceProjectSelection(
       kb?.projects ?? [],
@@ -265,15 +269,19 @@ export function KeywordClaimer({
       chosen.length === 0 ||
       chosen.some(
         (keyword) =>
-          !placements[keyword] ||
-          experienceIdsForPlacement(placements[keyword]).some(
-            (experienceId) => !hasValidProjectSelection(keyword, experienceId)
-          )
+          !hasKnowledgeBaseEvidence(keyword) &&
+          (!placements[keyword] ||
+            experienceIdsForPlacement(placements[keyword]).some(
+              (experienceId) => !hasValidProjectSelection(keyword, experienceId)
+            ))
       )
     ) {
       return;
     }
     const claims = chosen.flatMap((keyword) => {
+      if (hasKnowledgeBaseEvidence(keyword)) {
+        return [{ keyword, target: { type: "general" as const }, note: notes[keyword]?.trim() || undefined }];
+      }
       const [kind, id] = placements[keyword].split("|");
       const buildExperienceClaim = (experienceId: string) => {
         const supportingProjectIds = projectMappings[keyword]?.[experienceId] ?? [];
@@ -508,67 +516,78 @@ export function KeywordClaimer({
 
       {configuring && chosen.length > 0 && (
         <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
-          <p className="text-sm">Choose where each selected keyword belongs.</p>
-          <p className="text-xs text-muted-foreground">
-            Context is optional when existing evidence supports the chosen placement. Select linked projects when
-            available; if an experience has none, its own documented bullets can support the placement.
+          <p className="text-sm">
+            Keywords with Knowledge Base evidence will be added to Skills without another placement. Choose a placement
+            only for keywords that do not already have a source.
           </p>
+          {chosen.some((keyword) => !hasKnowledgeBaseEvidence(keyword)) && (
+            <p className="text-xs text-muted-foreground">
+              Context is optional when existing evidence supports the chosen placement. Select linked projects when
+              available; if an experience has none, its own documented bullets can support the placement.
+            </p>
+          )}
           {chosen.map((keyword) => (
             <div key={keyword} className="flex flex-col gap-2 rounded-md bg-muted/40 p-2.5">
               <Label className="text-sm font-medium">{keyword}</Label>
-              <Select
-                value={placements[keyword] ?? ""}
-                onValueChange={(value) => {
-                  setPlacements((previous) => ({ ...previous, [keyword]: String(value) }));
-                  setProjectMappings((previous) => {
-                    const updated = { ...previous };
-                    delete updated[keyword];
-                    return updated;
-                  });
-                  setNeedsContext((previous) =>
-                    previous.filter((item) => item.toLowerCase() !== keyword.toLowerCase())
-                  );
-                  setUnsupportedPlacements((previous) => {
-                    const updated = { ...previous };
-                    delete updated[keyword.toLowerCase()];
-                    return updated;
-                  });
-                  setNotes((previous) => {
-                    const next = { ...previous };
-                    delete next[keyword];
-                    return next;
-                  });
-                }}
-              >
-                <SelectTrigger className="w-full">
-                  <SelectValue>
-                    {(value: string) =>
-                      value === GENERAL
-                        ? "Skills section"
-                        : (groups.flatMap((group) => group.options).find((option) => option.value === value)?.label ??
-                          "Choose a placement")
-                    }
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectContent
-                  alignItemWithTrigger={false}
-                  className="max-h-[min(20rem,var(--available-height))] w-[min(24rem,calc(100vw-2rem))]"
+              {hasKnowledgeBaseEvidence(keyword) ? (
+                <p className="text-xs text-muted-foreground">
+                  Existing source evidence will be used in the Skills section. No experience placement is needed.
+                </p>
+              ) : (
+                <Select
+                  value={placements[keyword] ?? ""}
+                  onValueChange={(value) => {
+                    setPlacements((previous) => ({ ...previous, [keyword]: String(value) }));
+                    setProjectMappings((previous) => {
+                      const updated = { ...previous };
+                      delete updated[keyword];
+                      return updated;
+                    });
+                    setNeedsContext((previous) =>
+                      previous.filter((item) => item.toLowerCase() !== keyword.toLowerCase())
+                    );
+                    setUnsupportedPlacements((previous) => {
+                      const updated = { ...previous };
+                      delete updated[keyword.toLowerCase()];
+                      return updated;
+                    });
+                    setNotes((previous) => {
+                      const next = { ...previous };
+                      delete next[keyword];
+                      return next;
+                    });
+                  }}
                 >
-                  <SelectGroup>
-                    <SelectItem value={GENERAL}>Skills section</SelectItem>
-                  </SelectGroup>
-                  {groups.map((group) => (
-                    <SelectGroup key={group.label}>
-                      <SelectLabel>{group.label}</SelectLabel>
-                      {group.options.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
+                  <SelectTrigger className="w-full">
+                    <SelectValue>
+                      {(value: string) =>
+                        value === GENERAL
+                          ? "Skills section"
+                          : (groups.flatMap((group) => group.options).find((option) => option.value === value)?.label ??
+                            "Choose a placement")
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent
+                    alignItemWithTrigger={false}
+                    className="max-h-[min(20rem,var(--available-height))] w-[min(24rem,calc(100vw-2rem))]"
+                  >
+                    <SelectGroup>
+                      <SelectItem value={GENERAL}>Skills section</SelectItem>
                     </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
+                    {groups.map((group) => (
+                      <SelectGroup key={group.label}>
+                        <SelectLabel>{group.label}</SelectLabel>
+                        {group.options.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )}
               {experienceIdsForPlacement(placements[keyword] ?? "").length > 0 && kb && (
                 <div className="flex flex-col gap-2 rounded-md border border-border p-2.5">
                   <p className="text-xs text-muted-foreground">
@@ -662,18 +681,21 @@ export function KeywordClaimer({
                   )}
                 </div>
               )}
-              {weakSet.has(canonicalJdKeywordKey(keyword)) && (
+              {weakSet.has(canonicalJdKeywordKey(keyword)) && !hasKnowledgeBaseEvidence(keyword) && (
                 <p className="text-xs text-muted-foreground">
                   This keyword is already in your Skills knowledge base. Choose “Skills section” to use that evidence;
                   an experience placement needs evidence from that experience.
                 </p>
               )}
-              <div className="flex flex-col gap-1">
+              {(needsContextSet.has(keyword.toLowerCase()) || !hasKnowledgeBaseEvidence(keyword)) && (
+                <div className="flex flex-col gap-1">
                 {needsContextSet.has(keyword.toLowerCase()) ? (
                   <p role="alert" className="text-xs text-destructive">
-                    No evidence was found in{" "}
-                    {(unsupportedPlacements[keyword.toLowerCase()] ?? []).join(", ") || "the chosen placement"}.
-                    Add a brief factual note or choose a placement supported by your Knowledge Base.
+                    {hasKnowledgeBaseEvidence(keyword)
+                      ? "The existing source did not directly support this keyword. Add a brief factual note; no experience placement is needed."
+                      : `No evidence was found in ${
+                          (unsupportedPlacements[keyword.toLowerCase()] ?? []).join(", ") || "the chosen placement"
+                        }. Add a brief factual note or choose a placement supported by your Knowledge Base.`}
                   </p>
                 ) : (
                   <Label className="text-xs text-muted-foreground">
@@ -689,7 +711,8 @@ export function KeywordClaimer({
                     setNotes((previous) => ({ ...previous, [keyword]: event.target.value }));
                   }}
                 />
-              </div>
+                </div>
+              )}
             </div>
           ))}
           <div className="flex gap-2">
