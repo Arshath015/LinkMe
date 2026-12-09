@@ -69,6 +69,90 @@ test("shows supported skill keywords as automatic additions before generation", 
   assert.equal(gcpItems.length, 1);
 });
 
+test("classifies have and partial JD terms as ATS-supported Key Skills without sending them to review", () => {
+  const kb = createEmptyKnowledgeBase();
+  kb.experience = [{
+    id: "ai-role",
+    company: "Example Corp",
+    location: "",
+    startDate: "2023",
+    endDate: null,
+    endDateLabel: "Present",
+    titleVariants: { default: "AI Engineer" },
+    bullets: [{
+      id: "delivery",
+      text: "Delivered AI products to production and commercial environments.",
+      tags: [],
+      variants: [],
+      metrics: [],
+    }],
+  }];
+  kb.projects = [{
+    id: "model-adaptation",
+    name: "Model Adaptation",
+    experienceIds: [],
+    stack: ["Python"],
+    tags: [],
+    text: "Explored LoRA model adaptation and fine-tuning pipelines.",
+    variants: [],
+  }];
+  const jd: JDAnalysis = {
+    ...job,
+    requiredSkills: [
+      "Production AI solutions",
+      "Fine-tuning and post-training",
+      "Engineering team recruitment",
+    ],
+    atsKeywords: [],
+    candidateKeywordAssessments: [
+      {
+        keyword: "Production AI solutions",
+        status: "have",
+        reason: "Saved work directly documents delivery to production and commercial environments.",
+        evidence: [{
+          sourceId: "achievement:ai-role:delivery",
+          sourceType: "achievement",
+          sourceLabel: "Experience: AI Engineer",
+          quote: "Delivered AI products to production and commercial environments.",
+        }],
+      },
+      {
+        keyword: "Fine-tuning and post-training",
+        status: "partial",
+        reason: "Saved project documents fine-tuning exposure but not post-training delivery.",
+        evidence: [{
+          sourceId: "project:model-adaptation",
+          sourceType: "project",
+          sourceLabel: "Project: Model Adaptation",
+          quote: "Explored LoRA model adaptation and fine-tuning pipelines.",
+        }],
+      },
+      {
+        keyword: "Engineering team recruitment",
+        status: "dont-have",
+        reason: "No saved evidence documents recruitment or team building.",
+        evidence: [],
+      },
+    ],
+  };
+
+  const coverage = knowledgeBaseCoverage(kb, jd);
+  const automatic = autoIncludedSkillKeywords(kb, jd);
+  const resume = topUpSkillsFromKnowledgeBase(emptyResume, jd, kb);
+  const ats = computeAtsScore(resume, jd);
+
+  assert.deepEqual(coverage.covered, ["Production AI solutions"]);
+  assert.deepEqual(coverage.weak, ["Fine-tuning and post-training"]);
+  assert.deepEqual(coverage.missing, ["Engineering team recruitment"]);
+  assert.deepEqual(automatic, ["Production AI solutions", "Fine-tuning and post-training"]);
+  assert.deepEqual(
+    resume.skills.flatMap((skill) => skill.items.split(/,\s*/)),
+    ["Production AI solutions", "Fine-tuning and post-training"]
+  );
+  assert.equal(ats.score, 67);
+  assert.deepEqual(ats.missingKeywords, ["engineering team recruitment"]);
+});
+
 test("does not auto-include generic JD phrases or unsupported skill claims", () => {
   const kb = createEmptyKnowledgeBase();
   const jd: JDAnalysis = {

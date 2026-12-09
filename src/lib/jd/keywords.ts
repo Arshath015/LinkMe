@@ -1,4 +1,4 @@
-import type { JDAnalysis } from "@/lib/types";
+import type { CandidateKeywordAssessment, JDAnalysis } from "@/lib/types";
 
 function aliasText(keyword: string): string {
   return keyword
@@ -21,14 +21,57 @@ const KEYWORD_ALIASES = new Map([
   ["ai ml workload", "ai ml workloads"],
   ["ai ml workload support", "ai ml workloads"],
   ["ai ml workloads support", "ai ml workloads"],
+  ["fine tuning techniques", "ai model tuning"],
+  ["fine tuning", "ai model tuning"],
+  ["ai solution production", "ai model deployment"],
+  ["post training techniques", "post training"],
+  ["scalable architectures", "scalable architecture design"],
+  ["rapid prototyping and coding demos", "rapid prototyping"],
 ]);
 
 export function canonicalJdKeywordKey(keyword: string): string {
   const normalized = aliasText(keyword);
+  if (/^scalable architecture design for .+$/.test(normalized)) return "scalable architecture design";
   return KEYWORD_ALIASES.get(normalized) ?? normalized;
 }
 
+function redundantKeywordKeys(keywords: string[]): Set<string> {
+  const keys = new Set(keywords.map(canonicalJdKeywordKey));
+  const redundant = new Set<string>();
+  if (
+    keys.has("ai models") &&
+    [...keys].some((key) => /^ai model (?:adaptation|tuning|deployment)$/.test(key))
+  ) {
+    redundant.add("ai models");
+  }
+  if (keys.has("deployment") && keys.has("ai model deployment")) {
+    redundant.add("deployment");
+  }
+  if (keys.has("production") && keys.has("ai model deployment")) {
+    redundant.add("production");
+  }
+  if (keys.has("fine tuning and post training techniques for domain adaptation")) {
+    redundant.add("ai model tuning");
+    redundant.add("post training");
+    redundant.add("domain adaptation");
+  }
+  return redundant;
+}
+
 function expandJdKeyword(keyword: string): string[] {
+  const normalized = aliasText(keyword);
+  if (normalized === "fine tuning" || normalized === "fine tuning techniques") {
+    return ["AI model tuning"];
+  }
+  if (normalized === "ai solution production") {
+    return ["AI model deployment"];
+  }
+  if (/^scalable architecture design for .+$/.test(normalized)) {
+    return ["Scalable architecture design"];
+  }
+  if (normalized === "rapid prototyping and coding demos") {
+    return ["Rapid prototyping"];
+  }
   if (
     /^(?:(?:google cloud platform\s*)?\(?(?:gcp)\)?|google cloud platform)\s+services?\s+(?:and|&)\s+cloud infrastructure$/i.test(
       keyword.trim()
@@ -41,6 +84,8 @@ function expandJdKeyword(keyword: string): string[] {
 
 function displayPriority(keyword: string): number {
   const normalized = aliasText(keyword);
+  if (normalized === "ai model tuning") return 2;
+  if (normalized === "fine tuning" || normalized === "fine tuning techniques") return 1;
   if (normalized === "google cloud platform gcp" || normalized === "google cloud platform gcp services") return 3;
   if (normalized === "google cloud platform" || normalized === "google cloud platform services") return 2;
   if (normalized === "gcp" || normalized === "gcp services" || normalized === "google cloud services") return 1;
@@ -52,6 +97,8 @@ function displayPriority(keyword: string): number {
     normalized === "ai ml workloads support" ||
     normalized === "ai ml workload"
   ) return 1;
+  if (normalized === "rapid prototyping") return 2;
+  if (normalized === "rapid prototyping and coding demos") return 1;
   return keyword.length;
 }
 
@@ -93,6 +140,7 @@ const NON_ATS_KEYWORD_PATTERNS = [
 ];
 
 const NON_ATS_KEYWORDS = new Set([
+  "coding",
   "customer operations",
   "customer handling",
   "client satisfaction",
@@ -118,7 +166,13 @@ export function isAtsAlignmentKeyword(keyword: string): boolean {
 export function atsAlignmentKeywords(
   analysis: Pick<JDAnalysis, "requiredSkills" | "atsKeywords">
 ): string[] {
-  return uniqueJdKeywords([...analysis.requiredSkills, ...analysis.atsKeywords]).filter(isAtsAlignmentKeyword);
+  const keywords = uniqueJdKeywords([...analysis.requiredSkills, ...analysis.atsKeywords]);
+  const redundantKeys = redundantKeywordKeys(keywords);
+  return keywords.filter(
+    (keyword) =>
+      isAtsAlignmentKeyword(keyword) &&
+      !redundantKeys.has(canonicalJdKeywordKey(keyword))
+  );
 }
 
 export function filterJdAlignmentKeywords(
@@ -160,18 +214,73 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
       (keyword) => [canonicalJdKeywordKey(keyword), keyword]
     )
   );
+  const redundantKeys = redundantKeywordKeys([...allLabels.values()]);
   const autoIncludedSkills: string[] = [];
-  const requiredSkills = uniqueJdKeywords(analysis.requiredSkills).filter(isAtsAlignmentKeyword).map(
+  const requiredSkills = uniqueJdKeywords(analysis.requiredSkills)
+    .filter((keyword) => isAtsAlignmentKeyword(keyword) && !redundantKeys.has(canonicalJdKeywordKey(keyword))).map(
     (keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword
   );
   const requiredKeys = new Set(requiredSkills.map(canonicalJdKeywordKey));
   const preferredSkills = uniqueJdKeywords(analysis.preferredSkills).filter(isAtsAlignmentKeyword)
     .map((keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword)
-    .filter((keyword) => !requiredKeys.has(canonicalJdKeywordKey(keyword)));
+    .filter(
+      (keyword) =>
+        !requiredKeys.has(canonicalJdKeywordKey(keyword)) &&
+        !redundantKeys.has(canonicalJdKeywordKey(keyword))
+    );
   const knownKeys = new Set([...requiredSkills, ...preferredSkills].map(canonicalJdKeywordKey));
   const atsKeywords = uniqueJdKeywords(analysis.atsKeywords).filter(
-    (keyword) => isAtsAlignmentKeyword(keyword) && !knownKeys.has(canonicalJdKeywordKey(keyword))
+    (keyword) =>
+      isAtsAlignmentKeyword(keyword) &&
+      !knownKeys.has(canonicalJdKeywordKey(keyword)) &&
+      !redundantKeys.has(canonicalJdKeywordKey(keyword))
   );
+  const allowedAssessmentKeys = new Set([...requiredSkills, ...atsKeywords].map(canonicalJdKeywordKey));
+  const seenAssessmentKeys = new Set<string>();
+  const candidateKeywordAssessments = Array.isArray(analysis.candidateKeywordAssessments)
+    ? analysis.candidateKeywordAssessments.filter((item): item is CandidateKeywordAssessment => {
+        if (
+          !item ||
+          typeof item.keyword !== "string" ||
+          (item.status !== "have" && item.status !== "partial" && item.status !== "dont-have") ||
+          typeof item.reason !== "string" ||
+          !Array.isArray(item.evidence)
+        ) return false;
+        const key = canonicalJdKeywordKey(item.keyword);
+        if (!allowedAssessmentKeys.has(key) || seenAssessmentKeys.has(key)) return false;
+        const validEvidence = item.evidence.every(
+          (evidence) =>
+            evidence &&
+            typeof evidence.sourceId === "string" &&
+            typeof evidence.sourceLabel === "string" &&
+            typeof evidence.quote === "string" &&
+            [
+              "experience",
+              "achievement",
+              "project",
+              "skill",
+              "education",
+              "certification",
+              "custom-section",
+              "profile",
+              "candidate-confirmation",
+              "publication",
+              "leadership",
+              "language",
+            ].includes(evidence.sourceType)
+        );
+        if (
+          !validEvidence ||
+          !item.reason.trim() ||
+          item.reason.length > 240 ||
+          item.evidence.length > 3 ||
+          (item.status === "dont-have" && item.evidence.length > 0) ||
+          (item.status !== "dont-have" && item.evidence.length === 0)
+        ) return false;
+        seenAssessmentKeys.add(key);
+        return true;
+      })
+    : undefined;
   const yearsExperienceRequired =
     typeof analysis.yearsExperienceRequired === "number" &&
     Number.isFinite(analysis.yearsExperienceRequired) &&
@@ -194,6 +303,7 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
     preferredSkills,
     atsKeywords,
     autoIncludedSkills,
+    ...(candidateKeywordAssessments ? { candidateKeywordAssessments } : {}),
     yearsExperienceRequired,
     educationRequirements,
     certificationRequirements,

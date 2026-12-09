@@ -1,7 +1,13 @@
-import { atsAlignmentKeywords, isAtsAlignmentKeyword, uniqueJdKeywords } from "@/lib/jd/keywords";
+import {
+  atsAlignmentKeywords,
+  canonicalJdKeywordKey,
+  isAtsAlignmentKeyword,
+  uniqueJdKeywords,
+} from "@/lib/jd/keywords";
 import { keywordMatches } from "@/lib/matching/ats-score";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
+import { verifiedCandidateKeywordAssessments } from "@/lib/matching/candidate-keyword-assessment";
 import type {
   ExperienceYearsAssessment,
   JDAnalysis,
@@ -380,7 +386,34 @@ function experienceDuration(kb: KnowledgeBase): { months: number; evidence: Know
 
 export function buildRequirementGapAnalysis(kb: KnowledgeBase, jd: JDAnalysis): JDGapAnalysis {
   const visible = visibleKnowledgeBase(kb);
+  const candidateAssessments = new Map(
+    (verifiedCandidateKeywordAssessments(visible, jd) ?? []).map((assessment) => [
+      canonicalJdKeywordKey(assessment.keyword),
+      assessment,
+    ])
+  );
   const assessSkill = (requirement: string): RequirementAssessment => {
+    const assessment = candidateAssessments.get(canonicalJdKeywordKey(requirement));
+    if (assessment) {
+      return {
+        requirement,
+        status:
+          assessment.status === "have"
+            ? "matched"
+            : assessment.status === "partial"
+              ? "partial"
+              : "missing",
+        evidence: assessment.evidence.map((item, index) => ({
+          id: `candidate-assessment:${item.sourceId}:${index}`,
+          keyword: requirement,
+          sourceType: item.sourceType,
+          sourceId: item.sourceId,
+          sourceLabel: item.sourceLabel,
+          text: item.quote,
+          strength: assessment.status === "have" ? "direct" : "related",
+        })),
+      };
+    }
     return assessRequirement(visible, requirement);
   };
   const years = jd.yearsExperienceRequired && jd.yearsExperienceRequired > 0

@@ -139,6 +139,62 @@ test("separates skill-list evidence from documented experience and unrelated gap
   assert.deepEqual(gap.requiredSkills[2].evidence, []);
 });
 
+test("keeps requirement evidence statuses aligned with GPT have, partial, and not-documented results", () => {
+  const kb = knowledgeBase();
+  kb.projects[0].text = "Experimented with model fine-tuning and LoRA adaptation.";
+  const jd: JDAnalysis = {
+    jobTitle: "AI Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: ["Kubernetes", "Model fine-tuning", "Engineering recruitment"],
+    preferredSkills: [],
+    atsKeywords: [],
+    candidateKeywordAssessments: [
+      {
+        keyword: "Kubernetes",
+        status: "have",
+        reason: "Saved production work explicitly documents Kubernetes deployment.",
+        evidence: [{
+          sourceId: "achievement:experience-1:achievement-1",
+          sourceType: "achievement",
+          sourceLabel: "Experience: AI Engineer",
+          quote: "Owned production model monitoring and Kubernetes deployment.",
+        }],
+      },
+      {
+        keyword: "Model fine-tuning",
+        status: "partial",
+        reason: "The saved project documents model experimentation but not full fine-tuning ownership.",
+        evidence: [{
+          sourceId: "project:project-1",
+          sourceType: "project",
+          sourceLabel: "Project: Data platform",
+          quote: "Experimented with model fine-tuning and LoRA adaptation.",
+        }],
+      },
+      {
+        keyword: "Engineering recruitment",
+        status: "dont-have",
+        reason: "No saved evidence documents recruitment.",
+        evidence: [],
+      },
+    ],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  const gap = buildRequirementGapAnalysis(kb, jd);
+  assert.deepEqual(gap.requiredSkills.map(({ requirement, status }) => ({ requirement, status })), [
+    { requirement: "Kubernetes", status: "matched" },
+    { requirement: "Model fine-tuning", status: "partial" },
+    { requirement: "Engineering recruitment", status: "missing" },
+  ]);
+  assert.equal(gap.requiredSkills[0].evidence[0].text, "Owned production model monitoring and Kubernetes deployment.");
+});
+
 test("keeps generic duties and work conditions out of requirement evidence review", () => {
   const kb = knowledgeBase();
   kb.skills = [{

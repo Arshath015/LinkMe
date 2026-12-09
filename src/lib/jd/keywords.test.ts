@@ -48,6 +48,82 @@ test("removes duplicate aliases across JD required and ATS keyword lists", () =>
   assert.deepEqual(normalized.atsKeywords, ["Kubernetes"]);
 });
 
+test("removes broad fragments when a specific AI competency is already listed", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "AI Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: [
+      "AI models",
+      "AI model adaptation",
+      "deployment",
+      "AI model deployment",
+      "fine-tuning techniques",
+    ],
+    preferredSkills: [],
+    atsKeywords: ["fine-tuning", "RAG"],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+  assert.deepEqual(normalized.requiredSkills, [
+    "AI model adaptation",
+    "AI model deployment",
+    "AI model tuning",
+  ]);
+  assert.deepEqual(normalized.atsKeywords, ["RAG"]);
+  assert.deepEqual(atsAlignmentKeywords(analysis), [
+    "AI model adaptation",
+    "AI model deployment",
+    "AI model tuning",
+    "RAG",
+  ]);
+});
+
+test("collapses overlapping compound requirements into one concise alignment term", () => {
+  const analysis: JDAnalysis = {
+    jobTitle: "AI Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: [
+      "AI model deployment",
+      "AI solution production",
+      "production",
+      "Fine-tuning and post-training techniques for domain adaptation",
+      "fine-tuning",
+      "post-training techniques",
+      "domain adaptation",
+      "Scalable architecture design for AI models, RAG and AI agents",
+      "scalable architectures",
+      "Rapid prototyping and coding demos",
+      "rapid prototyping",
+      "coding",
+      "RAG",
+      "AI agents",
+    ],
+    preferredSkills: [],
+    atsKeywords: [],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  assert.deepEqual(normalizeJdAnalysisKeywords(analysis).requiredSkills, [
+    "AI model deployment",
+    "Fine-tuning and post-training techniques for domain adaptation",
+    "Scalable architecture design",
+    "Rapid prototyping",
+    "RAG",
+    "AI agents",
+  ]);
+});
+
 test("keeps schedule and generic support phrases out of ATS alignment", () => {
   const analysis: JDAnalysis = {
     jobTitle: "Support Engineer",
@@ -224,6 +300,62 @@ test("normalizes optional requirement fields while keeping legacy analyses compa
   assert.equal(bounded.yearsExperienceRequired, 60);
   assert.deepEqual(bounded.educationRequirements, ["Bachelor's degree"]);
   assert.deepEqual(bounded.certificationRequirements, ["AWS certification"]);
+});
+
+test("preserves candidate match statuses only for current ATS-eligible keywords", () => {
+  const normalized = normalizeJdAnalysisKeywords({
+    jobTitle: "AI Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "other-international",
+    responsibilities: [],
+    requiredSkills: ["RAG", "Customer Support", "Fine-tuning"],
+    preferredSkills: [],
+    atsKeywords: [],
+    candidateKeywordAssessments: [
+      {
+        keyword: "RAG",
+        status: "have",
+        reason: "Saved project documents retrieval-augmented generation.",
+        evidence: [{
+          sourceId: "project:rag",
+          sourceType: "project",
+          sourceLabel: "Project: Catalog Assistant",
+          quote: "Built a retrieval-augmented generation pipeline.",
+        }],
+      },
+      {
+        keyword: "Fine-tuning",
+        status: "partial",
+        reason: "Saved project documents limited model fine-tuning exposure.",
+        evidence: [{
+          sourceId: "project:model",
+          sourceType: "project",
+          sourceLabel: "Project: Model Adaptation",
+          quote: "Explored LoRA fine-tuning.",
+        }],
+      },
+      {
+        keyword: "Customer Support",
+        status: "have",
+        reason: "Irrelevant non-ATS requirement.",
+        evidence: [{
+          sourceId: "experience:support",
+          sourceType: "achievement",
+          sourceLabel: "Experience",
+          quote: "Customer Support",
+        }],
+      },
+    ],
+    seniorityLevel: "",
+    summary: "",
+  });
+
+  assert.deepEqual(normalized.candidateKeywordAssessments?.map(({ keyword, status }) => ({ keyword, status })), [
+    { keyword: "RAG", status: "have" },
+    { keyword: "Fine-tuning", status: "partial" },
+  ]);
 });
 
 test("does not auto-include generic phrases or availability as resume skills", () => {

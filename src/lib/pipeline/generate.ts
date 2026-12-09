@@ -6,6 +6,7 @@ import { generateCoverLetter } from "@/lib/matching/generate-cover-letter";
 import { computeAtsScore } from "@/lib/matching/ats-score";
 import { resolveResume } from "@/lib/resume/resolve";
 import { getKnowledgeBase, getProfilePhoto } from "@/lib/knowledge-base";
+import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { CoverLetterDocument } from "@/lib/pdf/templates/CoverLetterDocument";
 import { renderPdfBuffer } from "@/lib/pdf/render";
 import { fitResumeToPageLimit, MAX_RESUME_PAGES } from "@/lib/pdf/fit";
@@ -47,7 +48,11 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const dataScope = input.dataScope ?? "legacy";
 
   const confirmedKeywords = input.confirmedKeywords ?? [];
-  const jdAnalysis = input.jdAnalysis ?? (await analyzeJobDescription(jdText));
+  let jdAnalysis = input.jdAnalysis;
+  if (!jdAnalysis) {
+    const analysisKnowledgeBase = await getKnowledgeBase(track, dataScope);
+    jdAnalysis = await analyzeJobDescription(jdText, visibleKnowledgeBase(analysisKnowledgeBase));
+  }
   const selectedContent = await selectTailoredContent(
     jdAnalysis,
     format,

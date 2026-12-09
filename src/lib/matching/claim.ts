@@ -6,6 +6,7 @@ import type { KnowledgeBase } from "@/lib/knowledge-base/types";
 import type { JDAnalysis, ResolvedResume, ResumeContent } from "@/lib/types";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { findKnowledgeBaseEvidence } from "@/lib/matching/evidence";
+import { verifiedCandidateKeywordAssessments } from "@/lib/matching/candidate-keyword-assessment";
 
 /**
  * "I have actually used this" - the candidate confirming a keyword the job
@@ -42,7 +43,26 @@ export function knowledgeBaseCoverage(kb: KnowledgeBase, jd: JDAnalysis): Covera
   const covered: string[] = [];
   const weak: string[] = [];
   const missing: string[] = [];
+  const assessmentByKeyword = new Map(
+    (verifiedCandidateKeywordAssessments(kb, jd) ?? []).map((assessment) => [
+      canonicalJdKeywordKey(assessment.keyword),
+      assessment,
+    ])
+  );
   for (const kw of jdKeywords(jd)) {
+    const assessment = assessmentByKeyword.get(canonicalJdKeywordKey(kw));
+    if (assessment?.status === "have") {
+      covered.push(kw);
+      continue;
+    }
+    if (assessment?.status === "partial") {
+      weak.push(kw);
+      continue;
+    }
+    if (assessment?.status === "dont-have") {
+      missing.push(kw);
+      continue;
+    }
     const evidence = findKnowledgeBaseEvidence(kb, kw);
     const documentedEvidence = evidence.some(
       (item) =>
@@ -526,7 +546,10 @@ export function autoIncludedSkillKeywords(kb: KnowledgeBase, jd: JDAnalysis): st
   if (kb.sectionVisibility?.skills === false) return [];
   kb = visibleKnowledgeBase(kb);
   const existing = jdKeywords(jd).filter((keyword) => skillCategoriesForKeyword(kb, keyword).length > 0);
-  return uniqueJdKeywords(existing);
+  const modelSupported = (verifiedCandidateKeywordAssessments(kb, jd) ?? [])
+    .filter((assessment) => assessment.status === "have" || assessment.status === "partial")
+    .map((assessment) => assessment.keyword);
+  return uniqueJdKeywords([...existing, ...modelSupported]);
 }
 
 function resumeHasSkill(resume: ResolvedResume, keyword: string): boolean {
@@ -557,6 +580,13 @@ export function topUpSkillsFromKnowledgeBase(resume: ResolvedResume, jd: JDAnaly
 
   for (const keyword of jdKeywords(jd)) {
     for (const category of skillCategoriesForKeyword(kb, keyword)) addSkill(category, keyword);
+  }
+  for (const assessment of verifiedCandidateKeywordAssessments(kb, jd) ?? []) {
+    if (assessment.status === "dont-have") continue;
+    const categories = skillCategoriesForKeyword(kb, assessment.keyword);
+    for (const category of categories.length > 0 ? categories : ["Core Competencies"]) {
+      addSkill(category, assessment.keyword);
+    }
   }
   return next;
 }

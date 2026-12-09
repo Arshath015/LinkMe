@@ -29,12 +29,16 @@ cover-letter files.
   snapshot timestamp. Usage is not summed across keys because Groq limits are
   organization-wide.
 - **Pipeline** (`src/lib/pipeline/generate.ts`): Generate first analyzes the
-  JD against the structured knowledge base and shows ATS alignment, separating
-  experience/project evidence and education-supported foundations from skills-only
-  matches and gaps. A keyword with an existing Knowledge Base source can be added to
-  Skills without another placement or note after the user reviews and confirms it.
-  New claims without an existing source require a placement and supporting evidence
-  or candidate clarification.
+  JD against the selected account's visible Knowledge Base and shows ATS
+  alignment. The model classifies each ATS-eligible keyword as have, partial, or
+  not documented, with quoted evidence tied back to saved source records. Have and
+  partial terms count as ATS-supported and are added to Key Skills automatically;
+  they do not enter a manual evidence-review or placement step. Only terms with
+  no supporting saved history remain in the missing-keyword confirmation flow.
+  "Not documented" means absent from the saved Knowledge Base, not proof about
+  facts the candidate has not entered. The comparison uses visible career facts,
+  not profile contact details, passport information, or photos; quoted matches
+  must resolve to current server-side Knowledge Base records before inclusion.
   Analysis includes source labels and quoted evidence, plus separate matched,
   partial, and missing assessments for required/preferred skills, stated years of
   experience, education, and certifications. Responsibilities remain available as
@@ -46,12 +50,10 @@ cover-letter files.
   resume for traceability. Schedule/availability conditions, communication channels,
   and generic communication, customer-handling, support, troubleshooting, and
   documentation duties are excluded from ATS alignment and never auto-added as
-  resume skills. Unresolved keywords with Knowledge Base evidence are routed to a
-  separate review group instead of being duplicated in the missing-keyword list.
-  Existing contextual evidence is matched
-  semantically where appropriate; users explicitly confirm keywords supported by
-  related sources before they are added to Skills. Claims without supporting sources
-  require a factual clarification. Education may support
+  resume skills. For legacy analyses without an AI evidence assessment,
+  unresolved keywords with Knowledge Base evidence remain available in the
+  separate review group.
+  Education may support
   foundational concepts such as computer science
   fundamentals, but advanced tools such as PyTorch need direct skills,
   project, or experience evidence. Experience placements are mapped to

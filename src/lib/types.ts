@@ -12,14 +12,32 @@ export interface JDAnalysis {
   requiredSkills: string[];
   preferredSkills: string[];
   atsKeywords: string[];
-  /** Legacy model field. Normalization clears it; JD terms are not auto-added without evidence and approval. */
+  /** Legacy model field. Normalization clears it; inclusions derive from validated candidate assessments. */
   autoIncludedSkills?: string[];
+  /** Candidate-specific evidence assessment produced alongside the JD analysis. */
+  candidateKeywordAssessments?: CandidateKeywordAssessment[];
   seniorityLevel: string;
   summary: string;
   /** Optional for compatibility with saved analyses created before requirement extraction. */
   yearsExperienceRequired?: number | null;
   educationRequirements?: string[];
   certificationRequirements?: string[];
+}
+
+export type CandidateKeywordStatus = "have" | "partial" | "dont-have";
+
+export interface CandidateKeywordEvidence {
+  sourceId: string;
+  sourceType: KnowledgeBaseEvidenceType;
+  sourceLabel: string;
+  quote: string;
+}
+
+export interface CandidateKeywordAssessment {
+  keyword: string;
+  status: CandidateKeywordStatus;
+  reason: string;
+  evidence: CandidateKeywordEvidence[];
 }
 
 export type RequirementStatus = "matched" | "partial" | "missing";

@@ -92,8 +92,8 @@ export async function POST(req: NextRequest) {
         console.warn("project extraction skipped", error instanceof Error ? error.message : error);
       }
     }
-    const jdAnalysis = await analyzeJobDescription(jdText);
     const finalEligibleKb = visibleKnowledgeBase(kb);
+    const jdAnalysis = await analyzeJobDescription(jdText, finalEligibleKb);
     return NextResponse.json({
       track,
       jdText,

@@ -1,0 +1,131 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
+import {
+  candidateKnowledgeFacts,
+  candidateKnowledgeFactsForPrompt,
+  validateCandidateKeywordAssessments,
+} from "@/lib/matching/candidate-keyword-assessment";
+
+function knowledgeBase() {
+  const kb = createEmptyKnowledgeBase("Candidate", "candidate@example.com");
+  kb.profile.gulf.passportNo = "private-passport-value";
+  kb.experience = [{
+    id: "ai-role",
+    company: "Example Corp",
+    location: "",
+    startDate: "2023",
+    endDate: null,
+    endDateLabel: "Present",
+    titleVariants: { default: "AI Engineer" },
+    bullets: [{
+      id: "delivery",
+      text: "Delivered AI products to production and commercial environments.",
+      tags: [],
+      variants: [],
+      metrics: [],
+    }],
+  }];
+  kb.projects = [{
+    id: "model-adaptation",
+    name: "Model Adaptation",
+    experienceIds: [],
+    stack: ["Python"],
+    tags: [],
+    text: "Explored LoRA model adaptation and fine-tuning pipelines.",
+    variants: [],
+  }];
+  return kb;
+}
+
+test("candidate evidence facts include career evidence without sending profile contact or passport data", () => {
+  const kb = knowledgeBase();
+  const facts = candidateKnowledgeFacts(kb);
+  const serialized = candidateKnowledgeFactsForPrompt(kb);
+
+  assert.ok(facts.some((fact) => fact.text.includes("Delivered AI products")));
+  assert.ok(facts.some((fact) => fact.text.includes("LoRA model adaptation")));
+  assert.equal(serialized.includes("candidate@example.com"), false);
+  assert.equal(serialized.includes("private-passport-value"), false);
+  assert.equal(serialized.includes("Example Corp"), false);
+});
+
+test("validates complete have, partial, and not-documented assessments against exact saved evidence", () => {
+  const kb = knowledgeBase();
+  const facts = candidateKnowledgeFacts(kb);
+  const assessments = validateCandidateKeywordAssessments(
+    [
+      {
+        keyword: "Production AI solutions",
+        status: "have",
+        reason: "The saved work directly documents delivery to production and commercial environments.",
+        evidence: [{
+          sourceId: "achievement:ai-role:delivery",
+          quote: "Delivered AI products to production and commercial environments.",
+        }],
+      },
+      {
+        keyword: "Fine-tuning and post-training",
+        status: "partial",
+        reason: "The saved project documents model adaptation and fine-tuning exposure, but not post-training delivery.",
+        evidence: [{
+          sourceId: "project:model-adaptation",
+          quote: "Explored LoRA model adaptation and fine-tuning pipelines.",
+        }],
+      },
+      {
+        keyword: "Engineering team recruitment",
+        status: "dont-have",
+        reason: "No saved experience, project, or leadership fact documents recruitment or team building.",
+        evidence: [],
+      },
+    ],
+    ["Production AI solutions", "Fine-tuning and post-training", "Engineering team recruitment"],
+    facts
+  );
+
+  assert.deepEqual(
+    assessments?.map(({ keyword, status }) => ({ keyword, status })),
+    [
+      { keyword: "Production AI solutions", status: "have" },
+      { keyword: "Fine-tuning and post-training", status: "partial" },
+      { keyword: "Engineering team recruitment", status: "dont-have" },
+    ]
+  );
+  assert.equal(assessments?.[0].evidence[0].sourceLabel, "Experience: AI Engineer");
+});
+
+test("rejects incomplete or unsupported model assessments instead of guessing", () => {
+  const facts = candidateKnowledgeFacts(knowledgeBase());
+  const expectedKeywords = ["Production AI solutions", "Engineering team recruitment"];
+  const incomplete = [{
+    keyword: "Production AI solutions",
+    status: "have",
+    reason: "The candidate delivered AI products.",
+    evidence: [{
+      sourceId: "achievement:ai-role:delivery",
+      quote: "Delivered AI products to production.",
+    }],
+  }];
+  const forgedQuote = [
+    ...incomplete,
+    {
+      keyword: "Engineering team recruitment",
+      status: "have",
+      reason: "The candidate recruited a team.",
+      evidence: [{
+        sourceId: "achievement:ai-role:delivery",
+        quote: "Recruited and built a large engineering team.",
+      }],
+    },
+  ];
+
+  assert.equal(
+    validateCandidateKeywordAssessments(incomplete, expectedKeywords, facts),
+    null
+  );
+  assert.equal(
+    validateCandidateKeywordAssessments(forgedQuote, expectedKeywords, facts),
+    null
+  );
+});

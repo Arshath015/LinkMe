@@ -50,6 +50,7 @@ import {
   type ResumeTrack,
 } from "@/lib/knowledge-base/types";
 import {
+  atsAlignmentKeywords,
   atsAlignmentCoveragePercent,
   canonicalJdKeywordKey,
   filterJdAlignmentKeywords,
@@ -175,6 +176,20 @@ function isResolvedResumeSnapshot(value: unknown): value is ResolvedResume {
 }
 
 function isJdAnalysisSnapshot(value: unknown): value is JDAnalysis {
+  const isCandidateAssessment = (assessment: unknown) =>
+    isRecord(assessment) &&
+    typeof assessment.keyword === "string" &&
+    (assessment.status === "have" || assessment.status === "partial" || assessment.status === "dont-have") &&
+    typeof assessment.reason === "string" &&
+    Array.isArray(assessment.evidence) &&
+    assessment.evidence.every(
+      (evidence) =>
+        isRecord(evidence) &&
+        typeof evidence.sourceId === "string" &&
+        typeof evidence.sourceType === "string" &&
+        typeof evidence.sourceLabel === "string" &&
+        typeof evidence.quote === "string"
+    );
   return (
     isRecord(value) &&
     typeof value.jobTitle === "string" &&
@@ -186,6 +201,9 @@ function isJdAnalysisSnapshot(value: unknown): value is JDAnalysis {
     isStringArray(value.requiredSkills) &&
     isStringArray(value.preferredSkills) &&
     isStringArray(value.atsKeywords) &&
+    (value.candidateKeywordAssessments === undefined ||
+      (Array.isArray(value.candidateKeywordAssessments) &&
+        value.candidateKeywordAssessments.every(isCandidateAssessment))) &&
     typeof value.seniorityLevel === "string" &&
     typeof value.summary === "string"
   );
@@ -245,17 +263,37 @@ function displayKeywords(keywords: string[], jd: JDAnalysis): string[] {
   return uniqueJdKeywords(keywords).map((k) => original.get(canonicalJdKeywordKey(k)) ?? k);
 }
 
+function hasCompleteCandidateKeywordAssessment(jdAnalysis: JDAnalysis): boolean {
+  const assessments = jdAnalysis.candidateKeywordAssessments ?? [];
+  if (assessments.length === 0) return false;
+  const assessmentKeys = new Set(assessments.map((assessment) => canonicalJdKeywordKey(assessment.keyword)));
+  const expectedKeys = atsAlignmentKeywords(jdAnalysis).map(canonicalJdKeywordKey);
+  return assessmentKeys.size === expectedKeys.length && expectedKeys.every((key) => assessmentKeys.has(key));
+}
+
 function normalizeAnalysisSnapshot(value: Analysis): Analysis {
   const jdAnalysis = normalizeJdAnalysisKeywords(value.jdAnalysis);
-  const covered = filterJdAlignmentKeywords(value.covered, jdAnalysis);
+  const assessments = jdAnalysis.candidateKeywordAssessments ?? [];
+  const hasCompleteAssessment = hasCompleteCandidateKeywordAssessment(jdAnalysis);
+  const covered = hasCompleteAssessment
+    ? assessments.filter((assessment) => assessment.status === "have").map((assessment) => assessment.keyword)
+    : filterJdAlignmentKeywords(value.covered, jdAnalysis);
   const coveredKeys = new Set(covered.map(canonicalJdKeywordKey));
-  const weak = filterJdAlignmentKeywords(value.weak, jdAnalysis).filter(
-    (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword))
-  );
+  const weak = hasCompleteAssessment
+    ? assessments
+        .filter((assessment) => assessment.status === "partial")
+        .map((assessment) => assessment.keyword)
+    : filterJdAlignmentKeywords(value.weak, jdAnalysis).filter(
+        (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword))
+      );
   const weakKeys = new Set(weak.map(canonicalJdKeywordKey));
-  const missing = filterJdAlignmentKeywords(value.missing, jdAnalysis).filter(
-    (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword)) && !weakKeys.has(canonicalJdKeywordKey(keyword))
-  );
+  const missing = hasCompleteAssessment
+    ? assessments
+        .filter((assessment) => assessment.status === "dont-have")
+        .map((assessment) => assessment.keyword)
+    : filterJdAlignmentKeywords(value.missing, jdAnalysis).filter(
+        (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword)) && !weakKeys.has(canonicalJdKeywordKey(keyword))
+      );
   const gapAnalysis = value.gapAnalysis
     ? {
         ...value.gapAnalysis,
@@ -288,7 +326,14 @@ function normalizeAnalysisSnapshot(value: Analysis): Analysis {
     covered,
     weak,
     missing,
-    autoIncluded: filterJdAlignmentKeywords(value.autoIncluded ?? [], jdAnalysis),
+    autoIncluded: filterJdAlignmentKeywords(value.autoIncluded ?? [], jdAnalysis).filter((keyword) =>
+      !hasCompleteAssessment ||
+      assessments.some(
+        (assessment) =>
+          canonicalJdKeywordKey(assessment.keyword) === canonicalJdKeywordKey(keyword) &&
+          (assessment.status === "have" || assessment.status === "partial")
+      )
+    ),
     evidenceByKeyword,
     gapAnalysis,
   };
@@ -381,7 +426,7 @@ function RequirementGapReview({ gap }: { gap: JDGapAnalysis }) {
           </section>
         ))}
         <p className="text-xs text-muted-foreground">
-          Skills-list matches are marked partial. Years are estimated from non-overlapping dated experience and may include roles unrelated to this job. A keyword match alone is not treated as proof of competence.
+          Candidate skill statuses compare this job&apos;s requirements with saved source facts; &quot;not documented&quot; does not prove a skill is absent outside the Knowledge Base. Years are estimated from non-overlapping dated experience and may include roles unrelated to this job.
         </p>
       </div>
     </details>
@@ -1078,7 +1123,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
               </CardTitle>
               <CardDescription>
                 {analysis && showAnalysis
-                  ? `${analysis.covered.length} supported, ${analysis.weak.length} skills-only, ${analysis.missing.length} not found`
+                  ? `${analysis.covered.length} have, ${analysis.weak.length} partially have, ${analysis.missing.length} not documented`
                   : record
                     ? `${record.jobTitle}${record.company ? ` at ${record.company}` : ""}`
                     : "Analyze a job to review keyword coverage."}
@@ -1118,7 +1163,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
               {(() => {
                 const percentage = atsAlignmentCoveragePercent(
                   analysis.jdAnalysis,
-                  [...analysis.covered, ...(analysis.autoIncluded ?? []), ...confirmed]
+                  [...analysis.covered, ...analysis.weak, ...(analysis.autoIncluded ?? []), ...confirmed]
                 );
                 return (
                   <>
@@ -1135,6 +1180,8 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                 );
               })()}
               {(() => {
+                const candidateAssessments = analysis.jdAnalysis.candidateKeywordAssessments ?? [];
+                const hasCandidateAssessments = hasCompleteCandidateKeywordAssessment(analysis.jdAnalysis);
                 const review = splitJdKeywordsByEvidence(
                   [...analysis.weak, ...analysis.missing],
                   analysis.autoIncluded ?? [],
@@ -1143,13 +1190,22 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                     .map(([keyword]) => keyword)
                 );
                 const weakKeys = new Set(analysis.weak.map(canonicalJdKeywordKey));
+                const missing = hasCandidateAssessments
+                  ? candidateAssessments
+                      .filter((assessment) => assessment.status === "dont-have")
+                      .map((assessment) => assessment.keyword)
+                  : review.missing;
                 return (
                   <KeywordClaimer
                     key={analysis.track}
                     track={analysis.track}
-                    missing={review.missing}
-                    weak={review.missing.filter((keyword) => weakKeys.has(canonicalJdKeywordKey(keyword)))}
-                    evidenceReview={review.evidenceReview}
+                    missing={missing}
+                    weak={
+                      hasCandidateAssessments
+                        ? []
+                        : review.missing.filter((keyword) => weakKeys.has(canonicalJdKeywordKey(keyword)))
+                    }
+                    evidenceReview={hasCandidateAssessments ? [] : review.evidenceReview}
                     missingTitle="Missing or weakly represented"
                     evidenceReviewTitle="Knowledge Base evidence to review"
                     evidenceByKeyword={analysis.evidenceByKeyword}
@@ -1160,9 +1216,60 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                   />
                 );
               })()}
+              {hasCompleteCandidateKeywordAssessment(analysis.jdAnalysis) && (
+                <div className="space-y-3 rounded-md border border-border p-3">
+                  <div>
+                    <SectionLabel>AI assessment against your saved Knowledge Base</SectionLabel>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Have and partially-have keywords count as ATS-supported. When Key Skills is enabled, they are added automatically without a manual evidence-review or placement step.
+                    </p>
+                  </div>
+                  {(["have", "partial"] as const).map((status) => {
+                    const matches = analysis.jdAnalysis.candidateKeywordAssessments?.filter(
+                      (assessment) => assessment.status === status
+                    ) ?? [];
+                    if (matches.length === 0) return null;
+                    return (
+                      <div key={status}>
+                        <SectionLabel>{status === "have" ? "Have" : "Partially have"}</SectionLabel>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {matches.map((assessment) => (
+                            <Badge
+                              key={canonicalJdKeywordKey(assessment.keyword)}
+                              variant="outline"
+                              title={`${assessment.reason}${assessment.evidence[0] ? ` Evidence: ${assessment.evidence[0].sourceLabel} - ${assessment.evidence[0].quote}` : ""}`}
+                            >
+                              {assessment.keyword}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <details>
+                    <summary className="cursor-pointer text-xs text-muted-foreground">
+                      How these matches were classified
+                    </summary>
+                    <ul className="mt-2 flex flex-col gap-2">
+                      {analysis.jdAnalysis.candidateKeywordAssessments
+                        ?.filter((assessment) => assessment.status !== "dont-have")
+                        .map((assessment) => (
+                          <li key={canonicalJdKeywordKey(assessment.keyword)} className="text-xs">
+                            <strong>{assessment.keyword}:</strong> {assessment.reason}
+                            {assessment.evidence.map((item, index) => (
+                              <p key={`${item.sourceId}-${index}`} className="mt-0.5 text-muted-foreground">
+                                {item.sourceLabel}: {item.quote}
+                              </p>
+                            ))}
+                          </li>
+                        ))}
+                    </ul>
+                  </details>
+                </div>
+              )}
               {(analysis.autoIncluded ?? []).length > 0 && (
                 <div>
-                  <SectionLabel>Existing skills to include in Key Skills</SectionLabel>
+                  <SectionLabel>Will be included in Key Skills</SectionLabel>
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {analysis.autoIncluded?.map((keyword) => (
                       <Badge key={canonicalJdKeywordKey(keyword)} variant="outline">{keyword}</Badge>
@@ -1170,7 +1277,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                   </div>
                 </div>
               )}
-              {analysis.covered.length > 0 && (
+              {analysis.covered.length > 0 && !hasCompleteCandidateKeywordAssessment(analysis.jdAnalysis) && (
                 <div>
                   <SectionLabel>Supported by evidence</SectionLabel>
                   <div className="mt-2 flex flex-wrap gap-1.5">
