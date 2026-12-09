@@ -51,7 +51,7 @@ Return ONLY JSON:
   "otherSections": [{"title": string, "entries": [{"label": string, "value": string}]}]
 }
 
-Dates in experience must be YYYY or YYYY-MM exactly as stated. Set current=true only when the resume clearly says the role is current. For an experience bullet, keep the claim and metrics faithful; do not upgrade responsibility or results. Skills must be grouped only when the resume has evidence for them. Extract otherSections only for real nonstandard resume sections such as awards, volunteering, or publications not already included above.`;
+Dates in experience must be YYYY or YYYY-MM exactly as stated. Set current=true only when the resume clearly says the role is current. For experience bullets, split overloaded statements into separate bullets when they describe distinct projects, responsibilities, technical contributions, or outcomes. Keep each bullet focused and standalone, ideally short enough for 2-3 resume lines. Preserve every metric and technical detail exactly, and keep tools with the project or responsibility the source actually associates them with. Do not combine unrelated technologies or achievements, repeat the same claim in multiple bullets, or upgrade responsibility or results. Variants may only be concise alternate phrasings of the same supported fact. Skills must be grouped only when the resume has evidence for them. Extract otherSections only for real nonstandard resume sections such as awards, volunteering, or publications not already included above.`;
 
 type JsonRecord = Record<string, unknown>;
 

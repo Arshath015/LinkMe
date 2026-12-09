@@ -14,6 +14,10 @@ import type {
 import type { UserDataScope } from "@/lib/store";
 import { canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
+import { projectsForExperience } from "@/lib/knowledge-base/project-links";
+import { areNearDuplicateExperienceBullets } from "@/lib/resume/experience-bullets";
+
+const RECOMMENDED_EXPERIENCE_BULLET_MAX_CHARS = 300;
 
 interface RawSelection {
   domain: string;
@@ -61,12 +65,19 @@ interface RawProfileSelection {
   includeLeadership?: boolean;
 }
 
-function buildExperienceCatalog(kb: KnowledgeBase): string {
+export function buildExperienceCatalog(kb: KnowledgeBase): string {
   const lines: string[] = ["=== EXPERIENCE (grouped by company, most recent first) ==="];
   for (const e of kb.experience) {
     lines.push(`\n[experienceId: ${e.id}] ${e.company} | ${e.location} | ${e.startDate} - ${e.endDateLabel}`);
     lines.push(`titles: ${Object.values(e.titleVariants).join(" / ")}`);
     if (e.contextLine) lines.push(`context: ${e.contextLine}`);
+    const linkedProjects = projectsForExperience(kb.projects, e.id);
+    if (linkedProjects.length > 0) {
+      lines.push("projects explicitly linked to this experience (project tools belong only to bullets that support their use):");
+      for (const project of linkedProjects) {
+        lines.push(`  [projectId: ${project.id}] ${project.name} | tools: ${project.stack.join(", ") || "(not listed)"}`);
+      }
+    }
     for (const b of e.bullets) {
       lines.push(`  [bulletId: ${b.id}] tags=${b.tags.join(",")}`);
       lines.push(`    wording 0: ${b.text}`);
@@ -129,6 +140,8 @@ You may:
 
 DEPTH: Choose up to 4 relevant bullets for each role, ordered by relevance. The final resume retains every experience entry and includes up to four factual bullets per role.
 
+QUALITY: Prefer a concise, standalone bullet about one project, responsibility, technical contribution, or measurable outcome. Avoid selecting near-duplicate bullets or bullets that combine unrelated work. Prefer a shorter stored wording only when it preserves the source's metrics and relevant JD terms. Do not copy tools from a linked project into a bullet unless that bullet itself supports their use. Use project links only to associate work with the correct employer; they do not prove that every bullet used the project's tools.
+
 Respond with ONLY a JSON object of this exact shape:
 {
   "selectedExperience": [
@@ -143,7 +156,7 @@ Respond with ONLY a JSON object of this exact shape:
 
 Keep the selected bullets concise so relevant projects remain visible. Do not invent or rewrite bullet text.
 
-If an ADDITIONAL CANDIDATE INFORMATION section is provided below, it was typed directly by the candidate himself for this specific generation and is trusted ground truth - unlike everything else, it is NOT required to already appear in the catalog. If it describes work done at one of the listed employers, you may add it as a new "extraBullets" entry attached to the most relevant existing experienceId (use the candidate's own words, lightly tightened for resume style, but do not add claims beyond what he wrote). If no such section is provided, return an empty extraBullets array and do not invent one.`;
+If an ADDITIONAL CANDIDATE INFORMATION section is provided below, it was typed directly by the candidate himself for this specific generation and is trusted ground truth - unlike everything else, it is NOT required to already appear in the catalog. If it describes work done at one of the listed employers, you may add it as a new "extraBullets" entry attached to the most relevant existing experienceId (use the candidate's own words, lightly tightened for resume style, but do not add claims beyond what he wrote). Keep each extra bullet focused and concise, ideally within 2-3 rendered lines. If no such section is provided, return an empty extraBullets array and do not invent one.`;
 
 const PROFILE_SYSTEM_PROMPT = `You are an expert resume writer and career coach tailoring a candidate's resume to a specific job description. In this step you write the summary and tagline and choose the projects and skills. The experience bullets are chosen separately.
 
@@ -171,16 +184,38 @@ Respond with ONLY a JSON object of this exact shape:
 
 If an ADDITIONAL CANDIDATE INFORMATION section is provided below, it was typed directly by the candidate himself for this specific generation and is trusted ground truth - unlike everything else, it is NOT required to already appear in the catalog. You may fold it into the summary (use the candidate's own words, lightly tightened, without adding claims beyond what he wrote).`;
 
-function validateAndClampBulletChoice(
+function requiredBulletDetails(
+  canonical: string,
+  metrics: string[],
+  jdTerms: string[]
+): string[] {
+  const numericDetails = canonical.match(/(?:[$€£]\s*)?\b\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion))?\b/gi) ?? [];
+  const jdDetails = jdTerms.filter((term) => keywordMatches(canonical, term));
+  return [...new Set([...metrics, ...numericDetails, ...jdDetails].map((detail) => detail.trim().toLowerCase()).filter(Boolean))];
+}
+
+function preservesBulletDetails(text: string, requiredDetails: string[]): boolean {
+  const normalized = text.toLowerCase();
+  return requiredDetails.every((detail) => normalized.includes(detail));
+}
+
+export function chooseConciseExperienceWording(
   canonical: string,
   variants: string[],
-  modelChoice: string | undefined
+  modelChoice: string | undefined,
+  metrics: string[] = [],
+  jdTerms: string[] = []
 ): string {
-  if (!modelChoice) return canonical;
-  const normalized = modelChoice.trim();
-  const allValid = [canonical, ...variants];
-  const match = allValid.find((v) => v.trim() === normalized);
-  return match ?? canonical; // guardrail: ignore anything that isn't a literal catalog match
+  const requiredDetails = requiredBulletDetails(canonical, metrics, jdTerms);
+  const candidates = [...new Set([canonical, ...variants])]
+    .filter((text) => preservesBulletDetails(text, requiredDetails));
+  const selected = modelChoice && candidates.includes(modelChoice) ? modelChoice : canonical;
+  const conciseCandidates = candidates.filter(
+    (text) => text.length <= RECOMMENDED_EXPERIENCE_BULLET_MAX_CHARS
+  );
+  if (conciseCandidates.length === 0) return selected;
+  if (selected.length <= RECOMMENDED_EXPERIENCE_BULLET_MAX_CHARS) return selected;
+  return conciseCandidates.sort((a, b) => a.length - b.length)[0] ?? selected;
 }
 
 export function preserveExperienceContent(
@@ -226,7 +261,18 @@ export function preserveExperienceContent(
       }))
       .sort((a, b) => b.score - a.score || a.bulletIndex - b.bulletIndex)
       .map(({ bullet }) => bullet.id);
-    const selectedBulletIds = [...prioritized, ...fallback].slice(0, capacity);
+    const selectedBulletIds: string[] = [];
+    for (const id of [...prioritized, ...fallback]) {
+      const bullet = experience.bullets.find((item) => item.id === id);
+      if (!bullet) continue;
+      const hasDuplicate = selectedBulletIds.some((selectedId) => {
+        const selectedBullet = experience.bullets.find((item) => item.id === selectedId);
+        return selectedBullet ? areNearDuplicateExperienceBullets(bullet.text, selectedBullet.text) : false;
+      });
+      if (hasDuplicate) continue;
+      selectedBulletIds.push(id);
+      if (selectedBulletIds.length >= capacity) break;
+    }
     remainingBulletCount -= selectedBulletIds.length;
     const customBulletText = Object.fromEntries(
       selectedBulletIds.flatMap((id) => {
@@ -428,10 +474,12 @@ Candidate-confirmed keywords (the candidate has confirmed real experience with t
       const customBulletText: Record<string, string> = {};
       for (const bid of validBulletIds) {
         const bullet = entry.bullets.find((b) => b.id === bid)!;
-        const chosen = validateAndClampBulletChoice(
+        const chosen = chooseConciseExperienceWording(
           bullet.text,
           bullet.variants,
-          sel.bulletTextChoice?.[bid]
+          sel.bulletTextChoice?.[bid],
+          bullet.metrics,
+          uniqueJdKeywords([...jd.requiredSkills, ...jd.preferredSkills, ...jd.atsKeywords])
         );
         if (chosen !== bullet.text) customBulletText[bid] = chosen;
       }

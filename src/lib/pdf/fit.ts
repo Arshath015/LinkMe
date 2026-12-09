@@ -3,6 +3,7 @@ import { ResumeDocument, MAX_DENSITY, type Density } from "@/lib/pdf/templates/R
 import { renderPdfBuffer } from "@/lib/pdf/render";
 import type { ResolvedResume } from "@/lib/types";
 import type { ProfilePhoto } from "@/lib/knowledge-base/personal";
+import { areNearDuplicateExperienceBullets } from "@/lib/resume/experience-bullets";
 
 /**
  * The two-page target is checked against the real rendered PDF. Content is
@@ -13,7 +14,7 @@ import type { ProfilePhoto } from "@/lib/knowledge-base/personal";
  * project content, re-rendering and re-counting after every step:
  *
  *   1. tighter line and item spacing
- *   2. merge short bullets from the same role when doing so saves a line
+ *   2. merge near-duplicate short bullets from the same role when doing so saves a line
  *   3. use compact spacing and smaller body text, then merge again
  *
  * Every adjustment preserves the original facts and all selected sections.
@@ -44,10 +45,13 @@ function joinBullets(a: string, b: string): string {
   return `${/[.!?]$/.test(first) ? first : first + "."} ${b.trim()}`;
 }
 
+function areMergeableExperienceBullets(first: string, second: string): boolean {
+  return areNearDuplicateExperienceBullets(first, second);
+}
+
 /**
- * Merges the one pair of short bullets (within a single role) whose merge
- * saves the most lines - two bullets that each leave a mostly empty last line
- * take less room as one. Returns false when no merge would save anything.
+ * Merges the one pair of short, near-duplicate bullets within a role whose
+ * merge saves the most lines. Distinct accomplishments remain separate.
  */
 function mergeOneBulletPair(resume: ResolvedResume): string | null {
   let best: { exp: number; a: number; b: number; saved: number; length: number } | null = null;
@@ -56,6 +60,7 @@ function mergeOneBulletPair(resume: ResolvedResume): string | null {
     if (exp.bullets.length < 2) return;
     for (let a = 0; a < exp.bullets.length; a++) {
       for (let b = a + 1; b < exp.bullets.length; b++) {
+        if (!areMergeableExperienceBullets(exp.bullets[a], exp.bullets[b])) continue;
         const la = exp.bullets[a].trim().length;
         const lb = exp.bullets[b].trim().length;
         const merged = la + lb + 2;

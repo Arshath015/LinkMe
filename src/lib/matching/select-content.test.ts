@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
 import {
+  buildExperienceCatalog,
+  chooseConciseExperienceWording,
   preserveExperienceContent,
   preserveCoreAiSkillContent,
   preserveProjectContent,
@@ -71,6 +74,99 @@ test("provides four bullets for each of several roles without a global cap", () 
   const selected = preserveExperienceContent([], experiences, "default");
 
   assert.deepEqual(selected.map((entry) => entry.selectedBulletIds.length), [4, 4, 4, 4]);
+});
+
+test("avoids near-duplicate experience bullets while filling with distinct evidence", () => {
+  const entry: ExperienceEntry = {
+    ...experience,
+    bullets: [
+      { id: "first", text: "Built Python automation for monthly reporting.", tags: [], variants: [], metrics: [] },
+      { id: "duplicate", text: "Built Python automation for monthly reporting.", tags: [], variants: [], metrics: [] },
+      { id: "second", text: "Implemented a validation service for customer records.", tags: [], variants: [], metrics: [] },
+      { id: "third", text: "Reduced manual review time by 35 percent.", tags: [], variants: [], metrics: ["35 percent"] },
+      { id: "fourth", text: "Created deployment dashboards for service health.", tags: [], variants: [], metrics: [] },
+    ],
+  };
+  const selected = preserveExperienceContent(
+    [{
+      experienceId: entry.id,
+      title: "Engineer",
+      selectedBulletIds: ["first", "duplicate", "second", "third"],
+    }],
+    [entry],
+    "default"
+  );
+
+  assert.deepEqual(selected[0].selectedBulletIds, ["first", "second", "third", "fourth"]);
+});
+
+test("keeps otherwise similar bullets when their verified metrics differ", () => {
+  const entry: ExperienceEntry = {
+    ...experience,
+    bullets: [
+      { id: "metric-40", text: "Reduced report processing time by 40% using Python automation.", tags: [], variants: [], metrics: ["40%"] },
+      { id: "metric-25", text: "Reduced report processing time by 25% using Python automation.", tags: [], variants: [], metrics: ["25%"] },
+      { id: "other", text: "Implemented a validation service for customer records.", tags: [], variants: [], metrics: [] },
+    ],
+  };
+  const selected = preserveExperienceContent(
+    [{
+      experienceId: entry.id,
+      title: "Engineer",
+      selectedBulletIds: ["metric-40", "metric-25"],
+    }],
+    [entry],
+    "default"
+  );
+
+  assert.deepEqual(selected[0].selectedBulletIds, ["metric-40", "metric-25", "other"]);
+});
+
+test("prefers a concise stored wording only when its metrics and JD terms remain", () => {
+  const canonical = `Built Python automation for monthly report generation across several teams, reducing processing time by 40% while retaining existing approval workflows and audit controls. ${"Additional source detail. ".repeat(12)}`;
+  const concise = "Built Python automation for monthly reports, reducing processing time by 40%.";
+  const losesMetric = "Built Python automation for monthly reports, reducing processing time.";
+
+  assert.equal(
+    chooseConciseExperienceWording(canonical, [concise], canonical, ["40%"], ["Python"]),
+    concise
+  );
+  assert.equal(
+    chooseConciseExperienceWording(canonical, [losesMetric], canonical, ["40%"], ["Python"]),
+    canonical
+  );
+});
+
+test("adds only explicitly linked project context to each experience catalog entry", () => {
+  const kb = createEmptyKnowledgeBase();
+  const secondExperience = { ...experience, id: "experience-2", company: "Other Corp" };
+  kb.experience = [experience, secondExperience];
+  kb.projects = [
+    {
+      id: "project-one",
+      name: "Reporting Platform",
+      experienceIds: [experience.id],
+      stack: ["Python", "PostgreSQL"],
+      tags: [],
+      text: "Automated monthly reporting.",
+      variants: [],
+    },
+    {
+      id: "project-two",
+      name: "Unrelated Platform",
+      experienceIds: [secondExperience.id],
+      stack: ["Go"],
+      tags: [],
+      text: "Built a separate service.",
+      variants: [],
+    },
+  ];
+
+  const catalog = buildExperienceCatalog(kb);
+  const firstRole = catalog.slice(catalog.indexOf(`[experienceId: ${experience.id}]`), catalog.indexOf(`[experienceId: ${secondExperience.id}]`));
+
+  assert.match(firstRole, /Reporting Platform \| tools: Python, PostgreSQL/);
+  assert.doesNotMatch(firstRole, /Unrelated Platform|tools: Go/);
 });
 
 test("keeps only selected skills and removes equivalent aliases", () => {
