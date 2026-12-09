@@ -16,7 +16,7 @@ export interface CandidateKnowledgeFact {
   text: string;
 }
 
-const MAX_FACTS_LENGTH = 48_000;
+export const MAX_CANDIDATE_FACT_BATCH_CHARS = 48_000;
 
 function cleanText(parts: (string | null | undefined)[]): string {
   return parts.map((part) => part?.trim() ?? "").filter(Boolean).join(" ").replace(/\s+/g, " ");
@@ -121,15 +121,87 @@ export function candidateKnowledgeFacts(kb: KnowledgeBase): CandidateKnowledgeFa
   return facts;
 }
 
-export function candidateKnowledgeFactsForPrompt(kb: KnowledgeBase): string {
-  const facts = candidateKnowledgeFacts(kb);
-  const serialized = JSON.stringify(facts);
-  if (serialized.length > MAX_FACTS_LENGTH) {
-    throw new Error(
-      "The selected Knowledge Base is too large for a complete JD comparison. Shorten long entries or split the resume history, then try again."
-    );
+function splitFactForPrompt(
+  fact: CandidateKnowledgeFact,
+  maxCharacters: number
+): CandidateKnowledgeFact[] {
+  if (!fact.text.length) {
+    if (JSON.stringify(fact).length <= maxCharacters) return [fact];
+    throw new Error("A Knowledge Base source label is too large to analyze. Shorten its title and try again.");
   }
-  return serialized;
+  const chunks: CandidateKnowledgeFact[] = [];
+  let offset = 0;
+  while (offset < fact.text.length) {
+    let low = 1;
+    let high = fact.text.length - offset;
+    let bestLength = 0;
+    while (low <= high) {
+      const length = Math.floor((low + high) / 2);
+      const candidate = { ...fact, text: fact.text.slice(offset, offset + length) };
+      if (JSON.stringify(candidate).length <= maxCharacters) {
+        bestLength = length;
+        low = length + 1;
+      } else {
+        high = length - 1;
+      }
+    }
+    if (bestLength === 0) {
+      throw new Error("A Knowledge Base source label is too large to analyze. Shorten its title and try again.");
+    }
+    let chunkLength = bestLength;
+    while (chunkLength > 0) {
+      const end = offset + chunkLength;
+      const endsWithHighSurrogate =
+        end < fact.text.length &&
+        fact.text.charCodeAt(end - 1) >= 0xd800 &&
+        fact.text.charCodeAt(end - 1) <= 0xdbff &&
+        fact.text.charCodeAt(end) >= 0xdc00 &&
+        fact.text.charCodeAt(end) <= 0xdfff;
+      if (endsWithHighSurrogate) {
+        chunkLength -= 1;
+        continue;
+      }
+      const text = fact.text.slice(offset, end);
+      if (JSON.stringify({ ...fact, text }).length <= maxCharacters) {
+        chunks.push({ ...fact, text });
+        offset = end;
+        break;
+      }
+      chunkLength -= 1;
+    }
+    if (chunkLength === 0) {
+      throw new Error("A Knowledge Base source label is too large to analyze. Shorten its title and try again.");
+    }
+  }
+  return chunks;
+}
+
+export function candidateKnowledgeFactBatches(
+  facts: CandidateKnowledgeFact[],
+  maxCharacters = MAX_CANDIDATE_FACT_BATCH_CHARS
+): CandidateKnowledgeFact[][] {
+  if (maxCharacters < 2) {
+    throw new Error("The Knowledge Base analysis batch limit is too small.");
+  }
+  const batches: CandidateKnowledgeFact[][] = [];
+  let current: CandidateKnowledgeFact[] = [];
+  let currentCharacters = 2;
+
+  for (const fact of facts) {
+    for (const part of splitFactForPrompt(fact, maxCharacters - 2)) {
+      const factCharacters = JSON.stringify(part).length;
+      const commaCharacters = current.length > 0 ? 1 : 0;
+      if (current.length > 0 && currentCharacters + commaCharacters + factCharacters > maxCharacters) {
+        batches.push(current);
+        current = [];
+        currentCharacters = 2;
+      }
+      currentCharacters += (current.length > 0 ? 1 : 0) + factCharacters;
+      current.push(part);
+    }
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
 }
 
 function normalizeEvidenceText(value: string): string {

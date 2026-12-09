@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
 import {
+  candidateKnowledgeFactBatches,
   candidateKnowledgeFacts,
-  candidateKnowledgeFactsForPrompt,
+  MAX_CANDIDATE_FACT_BATCH_CHARS,
   validateCandidateKeywordAssessments,
 } from "@/lib/matching/candidate-keyword-assessment";
 
@@ -41,13 +42,41 @@ function knowledgeBase() {
 test("candidate evidence facts include career evidence without sending profile contact or passport data", () => {
   const kb = knowledgeBase();
   const facts = candidateKnowledgeFacts(kb);
-  const serialized = candidateKnowledgeFactsForPrompt(kb);
+  const serialized = JSON.stringify(candidateKnowledgeFactBatches(facts));
 
   assert.ok(facts.some((fact) => fact.text.includes("Delivered AI products")));
   assert.ok(facts.some((fact) => fact.text.includes("LoRA model adaptation")));
   assert.equal(serialized.includes("candidate@example.com"), false);
   assert.equal(serialized.includes("private-passport-value"), false);
   assert.equal(serialized.includes("Example Corp"), false);
+});
+
+test("batches oversized candidate facts without dropping text or breaking exact-source validation", () => {
+  const text = ("Documented engineering evidence. \u{1f680}").repeat(2_500);
+  const facts = [{
+    sourceId: "experience:long-role:details",
+    sourceType: "experience" as const,
+    sourceLabel: "Experience: Long role",
+    text,
+  }];
+  const batches = candidateKnowledgeFactBatches(facts);
+
+  assert.ok(batches.length > 1);
+  assert.ok(batches.every((batch) => JSON.stringify(batch).length <= MAX_CANDIDATE_FACT_BATCH_CHARS));
+  assert.equal(batches.flatMap((batch) => batch.map((fact) => fact.text)).join(""), text);
+  assert.ok(validateCandidateKeywordAssessments(
+    [{
+      keyword: "engineering evidence",
+      status: "have",
+      reason: "The saved fact documents engineering evidence.",
+      evidence: [{
+        sourceId: facts[0].sourceId,
+        quote: text.slice(text.lastIndexOf("Documented")),
+      }],
+    }],
+    ["engineering evidence"],
+    facts
+  ));
 });
 
 test("validates complete have, partial, and not-documented assessments against exact saved evidence", () => {
