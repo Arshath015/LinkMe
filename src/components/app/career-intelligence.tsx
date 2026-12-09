@@ -99,6 +99,8 @@ const EVENT_LABELS: Record<Exclude<CareerEventType, "status-change">, string> = 
   other: "Other",
 };
 
+const JOB_SOURCE_OPTIONS = ["LinkedIn", "Indeed", "Official Job Portal"] as const;
+
 function today() {
   const date = new Date();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -112,7 +114,7 @@ function emptyApplicationForm(resumeKey = ""): ApplicationForm {
     jobTitle: "",
     jobDescription: "",
     applicationDate: today(),
-    source: "",
+    source: "LinkedIn",
     applicationUrl: "",
     status: "Saved",
     notes: "",
@@ -147,6 +149,11 @@ function displayDateTime(value: string) {
 
 function trackLabel(track: string) {
   return track.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
+}
+
+function canonicalJobSource(value: string) {
+  const source = value.trim();
+  return JOB_SOURCE_OPTIONS.find((option) => option.toLowerCase() === source.toLowerCase()) ?? source;
 }
 
 function statusTone(status: ApplicationStatus) {
@@ -188,6 +195,9 @@ export function CareerIntelligence() {
   const [formOpen, setFormOpen] = useState(false);
   const [editingApplication, setEditingApplication] = useState<CareerApplication | null>(null);
   const [form, setForm] = useState<ApplicationForm>(emptyApplicationForm());
+  const [addingCustomJobSource, setAddingCustomJobSource] = useState(false);
+  const [customJobSource, setCustomJobSource] = useState("");
+  const [customJobSources, setCustomJobSources] = useState<string[]>([]);
   const [resumePrefillLoading, setResumePrefillLoading] = useState(false);
   const [resumePrefillError, setResumePrefillError] = useState<string | null>(null);
   const [prefilledResumeKey, setPrefilledResumeKey] = useState<string | null>(null);
@@ -257,6 +267,17 @@ export function CareerIntelligence() {
     });
   }, [applications, search, statusFilter]);
 
+  const jobSourceOptions = useMemo(() => {
+    const sources: string[] = [...JOB_SOURCE_OPTIONS];
+    for (const value of [...applications.map((application) => application.source), ...customJobSources]) {
+      const source = value.trim();
+      if (source && !sources.some((option) => option.toLowerCase() === source.toLowerCase())) {
+        sources.push(source);
+      }
+    }
+    return sources;
+  }, [applications, customJobSources]);
+
   async function prefillFromResume(option: CareerResumeOption) {
     const requestId = ++prefillRequestId.current;
     const selectedKey = resumeKey(option);
@@ -306,6 +327,8 @@ export function CareerIntelligence() {
     setResumePrefillError(null);
     setPrefilledResumeKey(null);
     setEditingApplication(null);
+    setAddingCustomJobSource(false);
+    setCustomJobSource("");
     const initialResume = resumeOptions[0];
     setForm(emptyApplicationForm(initialResume ? resumeKey(initialResume) : ""));
     setFormOpen(true);
@@ -318,13 +341,15 @@ export function CareerIntelligence() {
     setResumePrefillLoading(false);
     setResumePrefillError(null);
     setPrefilledResumeKey(null);
+    setAddingCustomJobSource(false);
+    setCustomJobSource("");
     setEditingApplication(application);
     setForm({
       company: application.company,
       jobTitle: application.jobTitle,
       jobDescription: application.jobDescription,
       applicationDate: application.applicationDate,
-      source: application.source,
+      source: canonicalJobSource(application.source),
       applicationUrl: application.applicationUrl,
       status: application.status,
       notes: application.notes,
@@ -333,6 +358,21 @@ export function CareerIntelligence() {
     });
     setSelectedApplication(null);
     setFormOpen(true);
+  }
+
+  function addCustomJobSource() {
+    const source = canonicalJobSource(customJobSource);
+    if (!source) return;
+    if (!JOB_SOURCE_OPTIONS.some((option) => option.toLowerCase() === source.toLowerCase())) {
+      setCustomJobSources((current) =>
+        current.some((option) => option.toLowerCase() === source.toLowerCase())
+          ? current
+          : [...current, source]
+      );
+    }
+    setForm((current) => ({ ...current, source }));
+    setCustomJobSource("");
+    setAddingCustomJobSource(false);
   }
 
   async function submitApplication(event: FormEvent<HTMLFormElement>) {
@@ -636,6 +676,8 @@ export function CareerIntelligence() {
           setFormOpen(open);
           if (!open) {
             setEditingApplication(null);
+            setAddingCustomJobSource(false);
+            setCustomJobSource("");
             prefillRequestId.current += 1;
             setResumePrefillLoading(false);
           }
@@ -692,7 +734,59 @@ export function CareerIntelligence() {
               <Field label="Company" required><Input required maxLength={160} value={form.company} onChange={(event) => setForm((current) => ({ ...current, company: event.target.value }))} /></Field>
               <Field label="Job title" required><Input required maxLength={160} value={form.jobTitle} onChange={(event) => setForm((current) => ({ ...current, jobTitle: event.target.value }))} /></Field>
               <Field label="Application date" required><Input type="date" required value={form.applicationDate} onChange={(event) => setForm((current) => ({ ...current, applicationDate: event.target.value }))} /></Field>
-              <Field label="Job source"><Input maxLength={120} placeholder="LinkedIn, referral, company site…" value={form.source} onChange={(event) => setForm((current) => ({ ...current, source: event.target.value }))} /></Field>
+              <div className="space-y-1.5 text-sm">
+                <label htmlFor="application-job-source" className="block text-xs font-medium text-muted-foreground">
+                  Job source
+                </label>
+                <div className="flex gap-2">
+                  <select
+                    id="application-job-source"
+                    className="h-10 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm text-foreground"
+                    value={form.source}
+                    onChange={(event) => setForm((current) => ({ ...current, source: event.target.value }))}
+                  >
+                    <option value="" disabled>Select a source</option>
+                    {jobSourceOptions.map((source) => <option key={source} value={source}>{source}</option>)}
+                    {form.source && !jobSourceOptions.some((source) => source === form.source) && (
+                      <option value={form.source}>{form.source}</option>
+                    )}
+                  </select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    aria-label={addingCustomJobSource ? "Close custom job source" : "Add custom job source"}
+                    aria-expanded={addingCustomJobSource}
+                    onClick={() => {
+                      setAddingCustomJobSource((open) => !open);
+                      setCustomJobSource("");
+                    }}
+                  >
+                    <Plus aria-hidden="true" />
+                  </Button>
+                </div>
+                {addingCustomJobSource && (
+                  <div className="flex gap-2">
+                    <Input
+                      aria-label="Custom job source"
+                      maxLength={120}
+                      placeholder="Enter another job source"
+                      value={customJobSource}
+                      onChange={(event) => setCustomJobSource(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          if (customJobSource.trim()) addCustomJobSource();
+                        }
+                      }}
+                    />
+                    <Button type="button" size="sm" disabled={!customJobSource.trim()} onClick={addCustomJobSource}>
+                      <Plus aria-hidden="true" />
+                      Add
+                    </Button>
+                  </div>
+                )}
+              </div>
               <Field label="Application URL"><Input type="url" maxLength={2_000} placeholder="https://" value={form.applicationUrl} onChange={(event) => setForm((current) => ({ ...current, applicationUrl: event.target.value }))} /></Field>
               <Field label="Current status" required>
                 <select
