@@ -182,24 +182,21 @@ function reasoningSettings(model: string, maxTokens: number): { max_tokens: numb
 type LatestUsage = (model: string, keyIndex: number) => KeyUsage | undefined;
 
 /**
- * The supplied snapshot is organization-wide, so all keys have the same
- * current quota. A random starting point spreads requests without relying on
- * in-memory state, which serverless instances don't share.
+ * Prefer keys with known capacity, then try newer numbered keys first when
+ * snapshots tie. This reaches recently added standby keys before legacy keys.
  */
 function orderKeys(keyIndices: number[], model: string, latest: LatestUsage): number[] {
   const now = Date.now();
-  const offset = Math.floor(Math.random() * keyIndices.length);
-  const scored = Array.from({ length: keyIndices.length }, (_, i) => {
-    const keyIndex = keyIndices[(offset + i) % keyIndices.length];
+  const scored = keyIndices.map((keyIndex) => {
     const a = availability(latest(model, keyIndex), now);
     const blocked = a.blockedUntil !== null || (a.requests !== null && a.requests < 1);
-    return { keyIndex, position: i, blocked, blockedUntil: a.blockedUntil ?? Infinity, tokens: a.tokens ?? Infinity };
+    return { keyIndex, blocked, blockedUntil: a.blockedUntil ?? Infinity, tokens: a.tokens ?? Infinity };
   });
   scored.sort((x, y) => {
     if (x.blocked !== y.blocked) return x.blocked ? 1 : -1;
     if (x.blocked && x.blockedUntil !== y.blockedUntil) return x.blockedUntil < y.blockedUntil ? -1 : 1;
     if (!x.blocked && x.tokens !== y.tokens) return x.tokens > y.tokens ? -1 : 1;
-    return x.position - y.position;
+    return y.keyIndex - x.keyIndex;
   });
   return scored.map((s) => s.keyIndex);
 }
