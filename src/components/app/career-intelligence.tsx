@@ -38,6 +38,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, readApi } from "@/lib/clientError";
 import { applicationPrefillFromResume, type ApplicationPrefill } from "@/lib/career-intelligence/prefill";
+import { careerResumeKey, unaddedCareerResumeOptions } from "@/lib/career-intelligence/resumes";
 import {
   APPLICATION_STATUSES,
   CAREER_EVENT_TYPES,
@@ -127,10 +128,6 @@ function emptyEventForm(): EventForm {
   return { type: "interview", occurredAt: today(), title: "", details: "" };
 }
 
-function resumeKey(option: Pick<CareerResumeOption, "generationId" | "versionNumber">) {
-  return `${option.generationId}:${option.versionNumber}`;
-}
-
 function displayDate(value: string) {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(value)
     ? new Date(`${value}T00:00:00.000Z`)
@@ -193,6 +190,7 @@ export function CareerIntelligence() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
+  const [unaddedResumesOpen, setUnaddedResumesOpen] = useState(false);
   const [editingApplication, setEditingApplication] = useState<CareerApplication | null>(null);
   const [form, setForm] = useState<ApplicationForm>(emptyApplicationForm());
   const [addingCustomJobSource, setAddingCustomJobSource] = useState(false);
@@ -267,6 +265,14 @@ export function CareerIntelligence() {
     });
   }, [applications, search, statusFilter]);
 
+  const unaddedResumeOptions = useMemo(
+    () => unaddedCareerResumeOptions(
+      resumeOptions,
+      applications.map((application) => application.submittedResume)
+    ),
+    [applications, resumeOptions]
+  );
+
   const jobSourceOptions = useMemo(() => {
     const sources: string[] = [...JOB_SOURCE_OPTIONS];
     for (const value of [...applications.map((application) => application.source), ...customJobSources]) {
@@ -280,7 +286,7 @@ export function CareerIntelligence() {
 
   async function prefillFromResume(option: CareerResumeOption) {
     const requestId = ++prefillRequestId.current;
-    const selectedKey = resumeKey(option);
+    const selectedKey = careerResumeKey(option);
     setResumePrefillLoading(true);
     setResumePrefillError(null);
     setPrefilledResumeKey(null);
@@ -321,16 +327,17 @@ export function CareerIntelligence() {
     }
   }
 
-  function openCreateForm() {
+  function openCreateForm(selectedResume?: CareerResumeOption) {
     prefillRequestId.current += 1;
     prefilledValues.current = null;
     setResumePrefillError(null);
     setPrefilledResumeKey(null);
     setEditingApplication(null);
+    setUnaddedResumesOpen(false);
     setAddingCustomJobSource(false);
     setCustomJobSource("");
-    const initialResume = resumeOptions[0];
-    setForm(emptyApplicationForm(initialResume ? resumeKey(initialResume) : ""));
+    const initialResume = selectedResume ?? resumeOptions[0];
+    setForm(emptyApplicationForm(initialResume ? careerResumeKey(initialResume) : ""));
     setFormOpen(true);
     if (initialResume) void prefillFromResume(initialResume);
   }
@@ -353,7 +360,7 @@ export function CareerIntelligence() {
       applicationUrl: application.applicationUrl,
       status: application.status,
       notes: application.notes,
-      resumeKey: resumeKey(application.submittedResume),
+      resumeKey: careerResumeKey(application.submittedResume),
       statusDate: today(),
     });
     setSelectedApplication(null);
@@ -400,7 +407,7 @@ export function CareerIntelligence() {
         );
         toast.success("Application updated.");
       } else {
-        const selected = resumeOptions.find((option) => resumeKey(option) === form.resumeKey);
+        const selected = resumeOptions.find((option) => careerResumeKey(option) === form.resumeKey);
         if (!selected) throw new Error("Select the exact saved resume version submitted for this role.");
         await requestJson<CareerApplication>("/api/career-intelligence/applications", {
           method: "POST",
@@ -512,10 +519,24 @@ export function CareerIntelligence() {
                 <p className="text-sm text-muted-foreground">Private to your account · Outcomes are recorded, not predicted</p>
               </div>
             </div>
-            <Button type="button" onClick={openCreateForm} disabled={resumeOptions.length === 0}>
-              <Plus aria-hidden="true" />
-              Add application
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {!loading && unaddedResumeOptions.length > 0 && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-haspopup="dialog"
+                  aria-label={`Show ${unaddedResumeOptions.length} saved resume${unaddedResumeOptions.length === 1 ? "" : "s"} not added to an application`}
+                  onClick={() => setUnaddedResumesOpen(true)}
+                >
+                  <FileText aria-hidden="true" />
+                  {unaddedResumeOptions.length} resume{unaddedResumeOptions.length === 1 ? "" : "s"} not added
+                </Button>
+              )}
+              <Button type="button" onClick={() => openCreateForm()} disabled={resumeOptions.length === 0}>
+                <Plus aria-hidden="true" />
+                Add application
+              </Button>
+            </div>
           </section>
 
           {resumeOptions.length === 0 && !loading && (
@@ -671,6 +692,49 @@ export function CareerIntelligence() {
         </main>
       </div>
 
+      <Dialog open={unaddedResumesOpen} onOpenChange={setUnaddedResumesOpen}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {unaddedResumeOptions.length} resume{unaddedResumeOptions.length === 1 ? "" : "s"} not added
+            </DialogTitle>
+            <DialogDescription>
+              Choose a saved resume version to start an application entry. Versions already linked to an application are excluded from this list.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            {unaddedResumeOptions.map((option) => (
+              <div
+                key={careerResumeKey(option)}
+                className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">
+                    {option.jobTitle || "Untitled role"}{option.company ? ` · ${option.company}` : ""}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    v{option.versionNumber} · {trackLabel(option.track)} · {option.format === "gulf" ? "Abroad / Gulf" : "Domestic"} · ATS {option.atsScore}% · Saved {displayDateTime(option.savedAt)}
+                    {option.current ? " · Current version" : ""}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => openCreateForm(option)}
+                >
+                  <Plus aria-hidden="true" />
+                  Add application
+                </Button>
+              </div>
+            ))}
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setUnaddedResumesOpen(false)}>Close</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={formOpen} onOpenChange={(open) => {
         if (!saving) {
           setFormOpen(open);
@@ -701,14 +765,14 @@ export function CareerIntelligence() {
                     className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm text-foreground"
                     value={form.resumeKey}
                     onChange={(event) => {
-                      const selected = resumeOptions.find((option) => resumeKey(option) === event.target.value);
+                      const selected = resumeOptions.find((option) => careerResumeKey(option) === event.target.value);
                       setForm((current) => ({ ...current, resumeKey: event.target.value }));
                       if (selected) void prefillFromResume(selected);
                     }}
                   >
                     <option value="" disabled>Select a saved resume version</option>
                     {resumeOptions.map((option) => (
-                      <option key={resumeKey(option)} value={resumeKey(option)}>
+                      <option key={careerResumeKey(option)} value={careerResumeKey(option)}>
                         v{option.versionNumber} · {option.company || option.jobTitle} · {option.jobTitle} · ATS {option.atsScore}% · {trackLabel(option.track)} · {option.format === "gulf" ? "Abroad / Gulf" : "Domestic"}
                       </option>
                     ))}

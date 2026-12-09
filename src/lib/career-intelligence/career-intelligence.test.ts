@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { calculateCareerAnalytics } from "./analytics";
 import { applicationPrefillFromResume } from "./prefill";
+import { unaddedCareerResumeOptions } from "./resumes";
 import type {
   ApplicationStatus,
   CareerApplication,
   CareerApplicationEvent,
   CreateApplicationInput,
+  CareerResumeOption,
 } from "./types";
 import type { GenerationVersionSnapshot } from "@/lib/store";
 import type { GenerationRecord } from "@/lib/types";
@@ -110,6 +112,64 @@ test("application prefill uses the selected resume's saved job details without i
     jobTitle: "Analysis Role",
     jobDescription: "",
   });
+});
+
+test("lists resume versions not already linked to an application", () => {
+  const resumeOptions: CareerResumeOption[] = [
+    {
+      generationId: "generation-a",
+      versionNumber: 1,
+      savedAt: "2025-05-01T10:00:00.000Z",
+      jobTitle: "AI Engineer",
+      company: "Example Corp",
+      format: "domestic",
+      track: "core-ai",
+      domain: "ai-engineer",
+      atsScore: 82,
+      current: false,
+    },
+    {
+      generationId: "generation-a",
+      versionNumber: 2,
+      savedAt: "2025-05-02T10:00:00.000Z",
+      jobTitle: "AI Engineer",
+      company: "Example Corp",
+      format: "domestic",
+      track: "core-ai",
+      domain: "ai-engineer",
+      atsScore: 85,
+      current: true,
+    },
+    {
+      generationId: "generation-b",
+      versionNumber: 1,
+      savedAt: "2025-05-03T10:00:00.000Z",
+      jobTitle: "Data Engineer",
+      company: "Other Corp",
+      format: "domestic",
+      track: "core-ai",
+      domain: "data-engineer",
+      atsScore: 78,
+      current: true,
+    },
+  ];
+
+  const unadded = unaddedCareerResumeOptions(resumeOptions, [
+    { generationId: "generation-a", versionNumber: 1 },
+    { generationId: "generation-a", versionNumber: 1 },
+  ]);
+
+  assert.deepEqual(
+    unadded.map(({ generationId, versionNumber }) => ({ generationId, versionNumber })),
+    [
+      { generationId: "generation-a", versionNumber: 2 },
+      { generationId: "generation-b", versionNumber: 1 },
+    ]
+  );
+  assert.deepEqual(
+    unaddedCareerResumeOptions(resumeOptions, resumeOptions),
+    []
+  );
 });
 
 async function loadPersistence() {
