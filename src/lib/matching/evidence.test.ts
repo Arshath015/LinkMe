@@ -159,6 +159,18 @@ test("keeps generic duties and work conditions out of requirement evidence revie
   );
 });
 
+test("legacy auto-included phrases do not create ATS evidence", () => {
+  const analysis = jd({
+    requiredSkills: ["Azure Fundamentals", "Customer Support"],
+    autoIncludedSkills: ["Azure Fundamentals", "Customer Support"],
+  });
+
+  const gap = buildRequirementGapAnalysis(knowledgeBase(), analysis);
+  assert.deepEqual(gap.requiredSkills.map((item) => item.requirement), ["Azure Fundamentals"]);
+  assert.equal(gap.requiredSkills[0].status, "missing");
+  assert.deepEqual(gap.requiredSkills[0].evidence, []);
+});
+
 test("tags and project labels alone do not prove a required skill", () => {
   const kb = knowledgeBase();
   kb.experience[0].bullets[0].text = "Managed a production service.";
@@ -213,7 +225,7 @@ test("evaluates requirement groups and overlapping experience dates separately",
 
   assert.equal(gap.requiredSkills[0].status, "matched");
   assert.equal(gap.preferredSkills[0].status, "partial");
-  assert.equal(gap.responsibilities[0].status, "matched");
+  assert.deepEqual(gap.responsibilities, []);
   assert.equal(gap.yearsExperience?.estimatedYears, 3);
   assert.equal(gap.yearsExperience?.status, "matched");
   assert.equal(gap.education[0].status, "matched");

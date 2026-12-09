@@ -1,4 +1,4 @@
-import { atsAlignmentKeywords, canonicalJdKeywordKey, isAtsAlignmentKeyword, uniqueJdKeywords } from "@/lib/jd/keywords";
+import { atsAlignmentKeywords, isAtsAlignmentKeyword, uniqueJdKeywords } from "@/lib/jd/keywords";
 import { keywordMatches } from "@/lib/matching/ats-score";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
@@ -380,29 +380,8 @@ function experienceDuration(kb: KnowledgeBase): { months: number; evidence: Know
 
 export function buildRequirementGapAnalysis(kb: KnowledgeBase, jd: JDAnalysis): JDGapAnalysis {
   const visible = visibleKnowledgeBase(kb);
-  const autoIncludedSkills = new Set(
-    (jd.autoIncludedSkills ?? []).map(canonicalJdKeywordKey)
-  );
   const assessSkill = (requirement: string): RequirementAssessment => {
-    const assessment = assessRequirement(visible, requirement);
-    if (assessment.status !== "missing" || !autoIncludedSkills.has(canonicalJdKeywordKey(requirement))) {
-      return assessment;
-    }
-    return {
-      ...assessment,
-      status: "partial",
-      evidence: [
-        {
-          id: sourceId("skill", `auto-included/${requirement}`),
-          keyword: requirement,
-          sourceType: "skill",
-          sourceId: "auto-included",
-          sourceLabel: "Auto-included in Key Skills",
-          text: "Included as a transferable skill by your preference; it is not linked to a specific work experience.",
-          strength: "related",
-        },
-      ],
-    };
+    return assessRequirement(visible, requirement);
   };
   const years = jd.yearsExperienceRequired && jd.yearsExperienceRequired > 0
     ? (() => {
@@ -426,7 +405,7 @@ export function buildRequirementGapAnalysis(kb: KnowledgeBase, jd: JDAnalysis): 
   return {
     requiredSkills: uniqueJdKeywords(jd.requiredSkills).filter(isAtsAlignmentKeyword).map(assessSkill),
     preferredSkills: uniqueJdKeywords(jd.preferredSkills).filter(isAtsAlignmentKeyword).map(assessSkill),
-    responsibilities: jd.responsibilities.map((item) => assessRequirement(visible, item)),
+    responsibilities: [],
     yearsExperience: years,
     education: (jd.educationRequirements ?? []).map((item) =>
       assessRequirement(visible, item, ["education"])

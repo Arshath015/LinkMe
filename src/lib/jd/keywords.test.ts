@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  atsAlignmentCoveragePercent,
   atsAlignmentKeywords,
+  filterJdAlignmentKeywords,
   normalizeJdAnalysisKeywords,
   splitJdKeywordsByEvidence,
   uniqueJdKeywords,
@@ -65,6 +67,16 @@ test("keeps schedule and generic support phrases out of ATS alignment", () => {
       "Customer Operations",
       "technical support",
       "IT helpdesk",
+      "Excellent verbal and written communication",
+      "Ability to explain technical concepts to diverse clients",
+      "Customer handling and expectation management",
+      "Issue Resolution",
+      "Client Satisfaction",
+      "Documentation",
+      "Troubleshooting",
+      "Cloud environments",
+      "Cloud platform",
+      "Client-first solutions",
       "rotational shifts",
       "night shifts",
       "rotational week offs",
@@ -86,13 +98,68 @@ test("keeps schedule and generic support phrases out of ATS alignment", () => {
     "Azure Fundamentals",
   ]);
   assert.deepEqual(normalized.preferredSkills, ["Kubernetes"]);
-  assert.deepEqual(normalized.atsKeywords, ["Troubleshooting"]);
+  assert.deepEqual(normalized.atsKeywords, []);
   assert.deepEqual(atsAlignmentKeywords(analysis), [
     "Azure Cloud Assistance",
     "Microsoft Azure",
     "Azure Fundamentals",
-    "Troubleshooting",
   ]);
+});
+
+test("keeps interview-level communication and generic duties out of ATS alignment", () => {
+  const genericPhrases = [
+    "Excellent verbal and written communication",
+    "Ability to explain technical concepts to diverse clients",
+    "Customer handling and expectation management",
+    "Customer Support",
+    "Issue Resolution",
+    "Escalation Management",
+    "Client Satisfaction",
+    "Verbal communication",
+    "Written communication",
+    "Documentation",
+    "Troubleshooting",
+    "Technical support",
+    "IT helpdesk",
+    "Cloud environments",
+    "Cloud platform",
+    "Client-first solutions",
+    "Rotational shifts",
+    "Shift flexibility",
+  ];
+  const analysis: JDAnalysis = {
+    jobTitle: "Cloud Support Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "domestic",
+    responsibilities: [],
+    requiredSkills: [...genericPhrases, "Azure Fundamentals", "Microsoft Azure"],
+    preferredSkills: [],
+    atsKeywords: [...genericPhrases, "Kubernetes"],
+    seniorityLevel: "",
+    summary: "",
+  };
+
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+  assert.deepEqual(normalized.requiredSkills, ["Azure Fundamentals", "Microsoft Azure"]);
+  assert.deepEqual(normalized.atsKeywords, ["Kubernetes"]);
+  assert.deepEqual(normalized.autoIncludedSkills, []);
+  assert.deepEqual(
+    filterJdAlignmentKeywords(
+      ["Azure Fundamentals", "Customer Support", "obsolete phrase", "Kubernetes"],
+      normalized
+    ),
+    ["Azure Fundamentals", "Kubernetes"]
+  );
+  assert.equal(
+    atsAlignmentCoveragePercent(normalized, ["Azure Fundamentals", ...genericPhrases, "obsolete phrase"]),
+    33
+  );
+  assert.equal(
+    atsAlignmentCoveragePercent(normalized, [...genericPhrases, "Azure Fundamentals", "Microsoft Azure", "Kubernetes"]),
+    100
+  );
 });
 
 test("routes evidence-backed keywords to review instead of the missing list", () => {
@@ -159,7 +226,7 @@ test("normalizes optional requirement fields while keeping legacy analyses compa
   assert.deepEqual(bounded.certificationRequirements, ["AWS certification"]);
 });
 
-test("keeps only listed transferable skills for automatic inclusion and excludes availability", () => {
+test("does not auto-include generic phrases or availability as resume skills", () => {
   const analysis: JDAnalysis = {
     jobTitle: "Support Engineer",
     company: "",
@@ -195,12 +262,8 @@ test("keeps only listed transferable skills for automatic inclusion and excludes
     summary: "",
   };
 
-  assert.deepEqual(normalizeJdAnalysisKeywords(analysis).autoIncludedSkills, [
-    "Verbal and written communication",
-    "Cloud Technical Support",
-    "Technical Support",
-    "IT helpdesk",
-    "Communication Skills",
-    "Troubleshooting",
-  ]);
+  const normalized = normalizeJdAnalysisKeywords(analysis);
+  assert.deepEqual(normalized.autoIncludedSkills, []);
+  assert.deepEqual(normalized.requiredSkills, []);
+  assert.deepEqual(normalized.atsKeywords, []);
 });

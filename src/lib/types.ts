@@ -12,7 +12,7 @@ export interface JDAnalysis {
   requiredSkills: string[];
   preferredSkills: string[];
   atsKeywords: string[];
-  /** Transferable skills the candidate authorized adding to Key Skills without experience claims. */
+  /** Legacy model field. Normalization clears it; JD terms are not auto-added without evidence and approval. */
   autoIncludedSkills?: string[];
   seniorityLevel: string;
   summary: string;
@@ -72,6 +72,7 @@ export interface ExperienceYearsAssessment {
 export interface JDGapAnalysis {
   requiredSkills: RequirementAssessment[];
   preferredSkills: RequirementAssessment[];
+  /** Kept for persisted response compatibility; job duties are not resume skill gaps. */
   responsibilities: RequirementAssessment[];
   yearsExperience: ExperienceYearsAssessment | null;
   education: RequirementAssessment[];

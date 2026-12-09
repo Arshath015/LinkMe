@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
 import { computeAtsScore } from "@/lib/matching/ats-score";
-import { canonicalJdKeywordKey } from "@/lib/jd/keywords";
+import {
+  atsAlignmentCoveragePercent,
+  canonicalJdKeywordKey,
+  normalizeJdAnalysisKeywords,
+  splitJdKeywordsByEvidence,
+} from "@/lib/jd/keywords";
 import {
   applyClaim,
   autoIncludedSkillKeywords,
@@ -63,34 +68,38 @@ test("shows supported skill keywords as automatic additions before generation", 
   assert.equal(gcpItems.length, 1);
 });
 
-test("automatically includes transferable JD skills only in Key Skills", () => {
+test("does not auto-include generic JD phrases or unsupported skill claims", () => {
   const kb = createEmptyKnowledgeBase();
   const jd: JDAnalysis = {
     ...job,
     requiredSkills: [
       "Customer Support",
-      "Verbal and written communication",
-      "Technical support",
-      "Shift flexibility",
+      "Excellent verbal and written communication",
+      "Ability to explain technical concepts to diverse clients",
+      "Customer handling and expectation management",
+      "Issue Resolution",
+      "Azure Fundamentals",
     ],
-    atsKeywords: ["Troubleshooting"],
+    atsKeywords: ["Troubleshooting", "Client Satisfaction", "Cloud environments"],
     autoIncludedSkills: [
       "Customer Support",
-      "Verbal and written communication",
-      "Technical support",
-      "Troubleshooting",
+      "Excellent verbal and written communication",
+      "Azure Fundamentals",
     ],
   };
 
-  assert.deepEqual(autoIncludedSkillKeywords(kb, jd), jd.autoIncludedSkills);
+  assert.deepEqual(autoIncludedSkillKeywords(kb, jd), []);
   const coverage = knowledgeBaseCoverage(kb, jd);
-  assert.deepEqual(coverage.weak, ["Troubleshooting"]);
-  assert.deepEqual(coverage.missing, []);
+  assert.deepEqual(coverage.weak, []);
+  assert.deepEqual(coverage.missing, ["Azure Fundamentals"]);
 
   const resume = topUpSkillsFromKnowledgeBase(emptyResume, jd, kb);
-  const coreCompetencies = resume.skills.find((skill) => skill.category === "Core Competencies");
-  assert.deepEqual(coreCompetencies?.items.split(/,\s*/), jd.autoIncludedSkills);
+  assert.deepEqual(resume.skills, []);
   assert.deepEqual(resume.experience, []);
+
+  const score = computeAtsScore(emptyResume, jd);
+  assert.equal(score.score, 0);
+  assert.deepEqual(score.missingKeywords, ["azure fundamentals"]);
 });
 
 test("excludes generic job duties from alignment while retaining evidence-backed Azure terms", () => {
@@ -134,6 +143,70 @@ test("excludes generic job duties from alignment while retaining evidence-backed
   const score = computeAtsScore(resume, jdAnalysis);
   assert.deepEqual(score.matchedKeywords, ["azure cloud assistance", "microsoft azure"]);
   assert.deepEqual(score.missingKeywords, ["azure fundamentals"]);
+});
+
+test("keeps the pasted support-role phrases out of every resume alignment path", () => {
+  const genericPhrases = [
+    "Excellent verbal and written communication",
+    "Ability to explain technical concepts to diverse clients",
+    "Customer handling and expectation management",
+    "Customer Support",
+    "Issue Resolution",
+    "Escalation Management",
+    "Client Satisfaction",
+    "communication",
+    "verbal communication",
+    "written communication",
+    "Documentation",
+    "Troubleshooting",
+    "customer handling",
+    "technical support",
+    "IT helpdesk",
+    "cloud environments",
+    "client-first solutions",
+    "cloud platform",
+    "Rotational shifts",
+    "Shift flexibility",
+  ];
+  const jd = normalizeJdAnalysisKeywords({
+    ...job,
+    requiredSkills: [...genericPhrases, "Azure Fundamentals", "Microsoft Azure", "Azure Cloud Assistance"],
+    atsKeywords: genericPhrases,
+    autoIncludedSkills: [...genericPhrases, "Azure Fundamentals"],
+  });
+  const kb = createEmptyKnowledgeBase();
+  kb.skills = [{
+    category: "Cloud and DevOps",
+    domains: ["default"],
+    items: ["Microsoft Azure", "Azure Cloud Assistance"],
+  }];
+  const coverage = knowledgeBaseCoverage(kb, jd);
+  const autoIncluded = autoIncludedSkillKeywords(kb, jd);
+  const review = splitJdKeywordsByEvidence(
+    [...coverage.weak, ...coverage.missing],
+    autoIncluded,
+    []
+  );
+  const resume = topUpSkillsFromKnowledgeBase(emptyResume, jd, kb);
+  const ats = computeAtsScore(resume, jd);
+
+  assert.deepEqual(jd.requiredSkills, ["Azure Fundamentals", "Microsoft Azure", "Azure Cloud Assistance"]);
+  assert.deepEqual(jd.atsKeywords, []);
+  assert.deepEqual(jd.autoIncludedSkills, []);
+  assert.deepEqual(autoIncluded, ["Microsoft Azure", "Azure Cloud Assistance"]);
+  assert.deepEqual(coverage.missing, ["Azure Fundamentals"]);
+  assert.deepEqual(review.missing, ["Azure Fundamentals"]);
+  assert.deepEqual(review.evidenceReview, []);
+  assert.deepEqual(
+    resume.skills.flatMap((skill) => skill.items.split(/,\s*/)),
+    ["Microsoft Azure", "Azure Cloud Assistance"]
+  );
+  assert.equal(ats.score, 67);
+  assert.deepEqual(ats.missingKeywords, ["azure fundamentals"]);
+  assert.equal(
+    atsAlignmentCoveragePercent(jd, [...autoIncluded, ...genericPhrases, "stale confirmation"]),
+    67
+  );
 });
 
 test("uses existing Knowledge Base evidence in Skills without changing experience", async () => {

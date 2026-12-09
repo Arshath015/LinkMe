@@ -72,10 +72,19 @@ export function uniqueJdKeywords(keywords: string[]): string[] {
 }
 
 const NON_ATS_KEYWORD_PATTERNS = [
-  /^(?:(?:cloud|customer|client|technical|it)\s+)*(?:support|service|help\s*desk|helpdesk)(?:\s+(?:skills?|operations))?$/,
+  /^(?:(?:cloud|customer|client|technical|it|azure|aws|gcp|google cloud|user|application|product)\s+)*(?:support|service|help\s*desk|helpdesk)(?:\s+(?:skills?|operations|management))?$/,
   /^(?:(?:verbal|written|oral)\s+(?:and\s+)?)*(?:communication)(?:\s+(?:skills?|abilities?))?$/,
   /^(?:(?:phone|telephone|call|customer|client|technical|support)\s+)*(?:escalation|escalations)(?:\s+(?:management|handling|resolution))?$/,
   /^(?:phone|telephone|call|email|chat|live chat)(?:\s+(?:support|handling|communication|escalation))?$/,
+  /^(?:(?:excellent|strong|effective|clear|good|professional)\s+)*(?:(?:verbal|written|oral)\s+(?:and\s+)?)*(?:communication)(?:\s+(?:skills?|abilities?))?(?:\s+(?:to|with|for)\s+.+)?$/,
+  /^(?:(?:excellent|strong|effective|clear|good|professional)\s+)*(?:ability|able|capacity|skill|skills)\s+to\s+(?:explain|communicate|articulate|present)\b.*$/,
+  /^(?:(?:ability|able|capacity|skill|skills)\s+to\s+)?(?:communicate|explain|articulate|present)\b.*$/,
+  /^(?:customer|client)\s+handling(?:\s+and\s+expectation\s+management)?$/,
+  /^(?:customer|client)\s+(?:satisfaction|success|care|operations)(?:\s+(?:management|skills?))?$/,
+  /^(?:client|customer)\s+(?:first|centric|focused|oriented)\s+solutions?$/,
+  /^(?:cloud|public cloud|private cloud|hybrid cloud)\s+(?:platforms?|environments?)$/,
+  /^(?:technical\s+)?troubleshooting(?:\s+skills?)?$/,
+  /^(?:technical\s+)?documentation(?:\s+(?:skills?|writing))?$/,
   /^(?:(?:rotational|rotating|night|day|evening|weekend|weeknight)\s+)?shifts?$/,
   /^(?:(?:rotational|rotating)\s+)?week\s+offs?$/,
   /^(?:shift\s+)?(?:flexibility|availability)$/,
@@ -90,6 +99,13 @@ const NON_ATS_KEYWORDS = new Set([
   "customer care",
   "interpersonal skills",
   "issue resolution",
+  "troubleshooting",
+  "documentation",
+  "client first solutions",
+  "cloud environments",
+  "cloud environment",
+  "cloud platform",
+  "cloud platforms",
 ]);
 
 export function isAtsAlignmentKeyword(keyword: string): boolean {
@@ -103,6 +119,23 @@ export function atsAlignmentKeywords(
   analysis: Pick<JDAnalysis, "requiredSkills" | "atsKeywords">
 ): string[] {
   return uniqueJdKeywords([...analysis.requiredSkills, ...analysis.atsKeywords]).filter(isAtsAlignmentKeyword);
+}
+
+export function filterJdAlignmentKeywords(
+  keywords: string[],
+  analysis: Pick<JDAnalysis, "requiredSkills" | "atsKeywords">
+): string[] {
+  const allowed = new Set(atsAlignmentKeywords(analysis).map(canonicalJdKeywordKey));
+  return uniqueJdKeywords(keywords).filter((keyword) => allowed.has(canonicalJdKeywordKey(keyword)));
+}
+
+export function atsAlignmentCoveragePercent(
+  analysis: Pick<JDAnalysis, "requiredSkills" | "atsKeywords">,
+  includedKeywords: string[]
+): number {
+  const total = atsAlignmentKeywords(analysis);
+  if (total.length === 0) return 100;
+  return Math.round((filterJdAlignmentKeywords(includedKeywords, analysis).length / total.length) * 100);
 }
 
 export function splitJdKeywordsByEvidence(
@@ -127,10 +160,7 @@ export function normalizeJdAnalysisKeywords(analysis: JDAnalysis): JDAnalysis {
       (keyword) => [canonicalJdKeywordKey(keyword), keyword]
     )
   );
-  const availabilityTerms = /\b(?:availability|shift\s+flexibility|(?:rotational|night|day|weekend)\s+shifts?|rotational\s+week(?:\s+offs?)?|week\s*offs?|work\s+schedules?)\b/i;
-  const autoIncludedSkills = uniqueJdKeywords(analysis.autoIncludedSkills ?? [])
-    .map((keyword) => allLabels.get(canonicalJdKeywordKey(keyword)))
-    .filter((keyword): keyword is string => typeof keyword === "string" && !availabilityTerms.test(keyword));
+  const autoIncludedSkills: string[] = [];
   const requiredSkills = uniqueJdKeywords(analysis.requiredSkills).filter(isAtsAlignmentKeyword).map(
     (keyword) => allLabels.get(canonicalJdKeywordKey(keyword)) ?? keyword
   );

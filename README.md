@@ -31,17 +31,20 @@ cover-letter files.
 - **Pipeline** (`src/lib/pipeline/generate.ts`): Generate first analyzes the
   JD against the structured knowledge base and shows ATS alignment, separating
   experience/project evidence and education-supported foundations from skills-only
-  matches and gaps. Selected keywords require a placement.
+  matches and gaps. Existing Knowledge Base evidence can be added to Skills without
+  another placement; unsupported new claims require a placement and evidence.
   Analysis includes source labels and quoted evidence, plus separate matched,
-  partial, and missing assessments for required/preferred skills, responsibilities,
-  stated years of experience, education, and certifications. Hidden sections and
+  partial, and missing assessments for required/preferred skills, stated years of
+  experience, education, and certifications. Responsibilities remain available as
+  interview discussion, not ATS resume gaps. Hidden sections and
   custom sections not opted into resumes are excluded consistently from evidence,
   coverage, skill recovery, and generated output. For a generated resume, users can
   review eligible Knowledge Base records for missing keywords and explicitly add
   selected source content; approved source references remain attached to the saved
   resume for traceability. Schedule/availability conditions, communication channels,
-  and generic customer-service/support/communication duties are excluded from ATS
-  alignment. Unresolved keywords with Knowledge Base evidence are routed to a
+  and generic communication, customer-handling, support, troubleshooting, and
+  documentation duties are excluded from ATS alignment and never auto-added as
+  resume skills. Unresolved keywords with Knowledge Base evidence are routed to a
   separate review group instead of being duplicated in the missing-keyword list.
   Existing contextual evidence is matched
   semantically where appropriate; a factual clarification is requested only

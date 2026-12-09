@@ -50,8 +50,9 @@ import {
   type ResumeTrack,
 } from "@/lib/knowledge-base/types";
 import {
+  atsAlignmentCoveragePercent,
   canonicalJdKeywordKey,
-  isAtsAlignmentKeyword,
+  filterJdAlignmentKeywords,
   normalizeJdAnalysisKeywords,
   splitJdKeywordsByEvidence,
   uniqueJdKeywords,
@@ -246,33 +247,63 @@ function displayKeywords(keywords: string[], jd: JDAnalysis): string[] {
 
 function normalizeAnalysisSnapshot(value: Analysis): Analysis {
   const jdAnalysis = normalizeJdAnalysisKeywords(value.jdAnalysis);
-  const covered = uniqueJdKeywords(value.covered).filter(isAtsAlignmentKeyword);
+  const covered = filterJdAlignmentKeywords(value.covered, jdAnalysis);
   const coveredKeys = new Set(covered.map(canonicalJdKeywordKey));
-  const weak = uniqueJdKeywords(value.weak).filter(
-    (keyword) => isAtsAlignmentKeyword(keyword) && !coveredKeys.has(canonicalJdKeywordKey(keyword))
+  const weak = filterJdAlignmentKeywords(value.weak, jdAnalysis).filter(
+    (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword))
   );
   const weakKeys = new Set(weak.map(canonicalJdKeywordKey));
-  const missing = uniqueJdKeywords(value.missing).filter(
-    (keyword) =>
-      isAtsAlignmentKeyword(keyword) &&
-      !coveredKeys.has(canonicalJdKeywordKey(keyword)) &&
-      !weakKeys.has(canonicalJdKeywordKey(keyword))
+  const missing = filterJdAlignmentKeywords(value.missing, jdAnalysis).filter(
+    (keyword) => !coveredKeys.has(canonicalJdKeywordKey(keyword)) && !weakKeys.has(canonicalJdKeywordKey(keyword))
   );
+  const gapAnalysis = value.gapAnalysis
+    ? {
+        ...value.gapAnalysis,
+        requiredSkills: value.gapAnalysis.requiredSkills.filter(
+          (item) => filterJdAlignmentKeywords([item.requirement], jdAnalysis).length > 0
+        ),
+        preferredSkills: value.gapAnalysis.preferredSkills.filter(
+          (item) =>
+            jdAnalysis.preferredSkills.some(
+              (keyword) => canonicalJdKeywordKey(keyword) === canonicalJdKeywordKey(item.requirement)
+            )
+        ),
+        responsibilities: [],
+      }
+    : undefined;
+  const evidenceByKeyword = value.evidenceByKeyword
+    ? Object.fromEntries(
+        Object.entries(value.evidenceByKeyword).filter(
+          ([keyword]) =>
+            filterJdAlignmentKeywords([keyword], jdAnalysis).length > 0 ||
+            jdAnalysis.preferredSkills.some(
+              (preferred) => canonicalJdKeywordKey(preferred) === canonicalJdKeywordKey(keyword)
+            )
+        )
+      )
+    : undefined;
   return {
     ...value,
     jdAnalysis,
     covered,
     weak,
     missing,
-    autoIncluded: uniqueJdKeywords(value.autoIncluded ?? []),
+    autoIncluded: filterJdAlignmentKeywords(value.autoIncluded ?? [], jdAnalysis),
+    evidenceByKeyword,
+    gapAnalysis,
   };
 }
 
 function normalizeGenerationRecord(value: GenerationRecord): GenerationRecord {
+  const jdAnalysis = normalizeJdAnalysisKeywords(value.jdAnalysis);
   return {
     ...value,
-    jdAnalysis: normalizeJdAnalysisKeywords(value.jdAnalysis),
-    missingKeywords: uniqueJdKeywords(value.missingKeywords).filter(isAtsAlignmentKeyword),
+    jdAnalysis,
+    missingKeywords: filterJdAlignmentKeywords(value.missingKeywords, jdAnalysis),
+    ...(value.confirmedKeywords
+      ? { confirmedKeywords: filterJdAlignmentKeywords(value.confirmedKeywords, jdAnalysis) }
+      : {}),
+    atsScore: Math.min(100, Math.max(0, Math.round(value.atsScore))),
   };
 }
 
@@ -315,7 +346,6 @@ function RequirementGapReview({ gap }: { gap: JDGapAnalysis }) {
   const groups = [
     ["Required skills", gap.requiredSkills],
     ["Preferred skills", gap.preferredSkills],
-    ["Responsibilities", gap.responsibilities],
     ["Education", gap.education],
     ["Certifications", gap.certifications],
   ] as const;
@@ -469,7 +499,11 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
           setAdditionalInfo(saved.additionalInfo);
           setWantCoverLetter(saved.wantCoverLetter);
           setAnalysis(restoredAnalysis);
-          setConfirmed(restoredAnalysis ? saved.confirmed : []);
+          setConfirmed(
+            restoredAnalysis && restoredAnalysis.jdAnalysis
+              ? filterJdAlignmentKeywords(saved.confirmed, restoredAnalysis.jdAnalysis)
+              : []
+          );
           setPendingKeywordConfirmation(false);
           setShowAnalysis(saved.view === "analysis" && Boolean(restoredAnalysis));
           setClaimedOnResume(saved.claimedOnResume);
@@ -1061,9 +1095,12 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                 <div>
                   {analysis.jdAnalysis.summary && <p>{analysis.jdAnalysis.summary}</p>}
                   {analysis.jdAnalysis.responsibilities.length > 0 && (
-                    <ul>
-                      {analysis.jdAnalysis.responsibilities.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}
-                    </ul>
+                    <section>
+                      <strong>Responsibilities (interview discussion)</strong>
+                      <ul>
+                        {analysis.jdAnalysis.responsibilities.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}
+                      </ul>
+                    </section>
                   )}
                   <div className="generator-jd-skill-groups">
                     <div>
@@ -1079,14 +1116,10 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
               </details>
               {analysis.gapAnalysis && <RequirementGapReview gap={analysis.gapAnalysis} />}
               {(() => {
-                const total = uniqueJdKeywords([
-                  ...analysis.jdAnalysis.requiredSkills,
-                  ...analysis.jdAnalysis.atsKeywords,
-                ]).length;
-                const included = new Set(
-                  [...analysis.covered, ...(analysis.autoIncluded ?? []), ...confirmed].map(canonicalJdKeywordKey)
+                const percentage = atsAlignmentCoveragePercent(
+                  analysis.jdAnalysis,
+                  [...analysis.covered, ...(analysis.autoIncluded ?? []), ...confirmed]
                 );
-                const percentage = total === 0 ? 100 : Math.round((included.size / total) * 100);
                 return (
                   <>
                     <div className="generator-score-line">
@@ -1129,7 +1162,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
               })()}
               {(analysis.autoIncluded ?? []).length > 0 && (
                 <div>
-                  <SectionLabel>Will be included in Key Skills</SectionLabel>
+                  <SectionLabel>Existing skills to include in Key Skills</SectionLabel>
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {analysis.autoIncluded?.map((keyword) => (
                       <Badge key={canonicalJdKeywordKey(keyword)} variant="outline">{keyword}</Badge>

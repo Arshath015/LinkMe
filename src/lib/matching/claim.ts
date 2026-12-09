@@ -51,11 +51,8 @@ export function knowledgeBaseCoverage(kb: KnowledgeBase, jd: JDAnalysis): Covera
     );
     const foundationalEducation = educationMaySupportKeyword(kw) &&
       evidence.some((item) => item.sourceType === "education" && item.strength === "direct");
-    const autoIncluded = (jd.autoIncludedSkills ?? []).some(
-      (keyword) => canonicalJdKeywordKey(keyword) === canonicalJdKeywordKey(kw)
-    );
     if (documentedEvidence || foundationalEducation) covered.push(kw);
-    else if (evidence.length > 0 || autoIncluded) weak.push(kw);
+    else if (evidence.length > 0) weak.push(kw);
     else missing.push(kw);
   }
   return { covered, weak, missing };
@@ -518,7 +515,7 @@ export function autoIncludedSkillKeywords(kb: KnowledgeBase, jd: JDAnalysis): st
   if (kb.sectionVisibility?.skills === false) return [];
   kb = visibleKnowledgeBase(kb);
   const existing = jdKeywords(jd).filter((keyword) => skillCategoriesForKeyword(kb, keyword).length > 0);
-  return uniqueJdKeywords([...existing, ...(jd.autoIncludedSkills ?? [])]);
+  return uniqueJdKeywords(existing);
 }
 
 function resumeHasSkill(resume: ResolvedResume, keyword: string): boolean {
@@ -550,11 +547,6 @@ export function topUpSkillsFromKnowledgeBase(resume: ResolvedResume, jd: JDAnaly
   for (const keyword of jdKeywords(jd)) {
     for (const category of skillCategoriesForKeyword(kb, keyword)) addSkill(category, keyword);
   }
-  const transferableSkills = uniqueJdKeywords(jd.autoIncludedSkills ?? []);
-  const categoryName =
-    next.skills.find((skill) => /^(?:core competencies|professional skills|soft skills)$/i.test(skill.category))
-      ?.category ?? "Core Competencies";
-  for (const keyword of transferableSkills) addSkill(categoryName, keyword);
   return next;
 }
 
