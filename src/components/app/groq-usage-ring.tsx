@@ -6,9 +6,12 @@ import { cn } from "@/lib/utils";
 interface UsageAggregate {
   model: string;
   totalKeys: number;
+  organizationBucketCount: number;
+  orgBucketMappingComplete: boolean;
   knownKeys: number;
   snapshotUpdatedAt: number | null;
   rateLimited: boolean;
+  rateLimitedBucketCount: number;
   blockedReason: string | null;
   persistenceWarning: string | null;
   aggregate: {
@@ -38,9 +41,12 @@ function isUsageAggregate(value: unknown): value is UsageAggregate {
   return (
     typeof data.model === "string" &&
     typeof data.totalKeys === "number" &&
+    typeof data.organizationBucketCount === "number" &&
+    typeof data.orgBucketMappingComplete === "boolean" &&
     typeof data.knownKeys === "number" &&
     (data.snapshotUpdatedAt === null || typeof data.snapshotUpdatedAt === "number") &&
     typeof data.rateLimited === "boolean" &&
+    typeof data.rateLimitedBucketCount === "number" &&
     (data.blockedReason === null || typeof data.blockedReason === "string") &&
     (data.persistenceWarning === null || typeof data.persistenceWarning === "string") &&
     isNumberOrNull(limits.limitRequests) &&
@@ -60,8 +66,8 @@ function formatAge(timestamp: number): string {
 }
 
 /**
- * Shows the latest Groq response-header snapshot. Groq limits apply to an
- * organization, so rotating API keys must not be added together.
+ * Shows the latest Groq response-header snapshot without counting keys as
+ * independent quotas.
  */
 export function GroqUsageRing() {
   const [data, setData] = useState<UsageAggregate | null>(null);
@@ -136,8 +142,13 @@ export function GroqUsageRing() {
             ? ` · ${data.model} header snapshot ${formatAge(data.snapshotUpdatedAt)}`
             : ""}
           {data.rateLimited ? ` · rate limited${data.blockedReason ? ` (${data.blockedReason})` : ""}` : ""}
+          {!data.rateLimited && data.rateLimitedBucketCount > 0
+            ? ` · ${data.rateLimitedBucketCount} quota bucket(s) cooling down`
+            : ""}
           {soonestResetSeconds !== null ? ` · retry in ${formatDuration(soonestResetSeconds)}` : ""}
-          {` · ${data.totalKeys} keys configured; limits are shared per Groq organization`}
+          {data.orgBucketMappingComplete
+            ? ` · ${data.totalKeys} keys across ${data.organizationBucketCount} configured quota bucket(s)`
+            : ` · ${data.totalKeys} keys; unmapped keys share one fallback quota pool`}
         </span>
         {(data.persistenceWarning || loadError) && (
           <span role="alert" className="text-destructive">

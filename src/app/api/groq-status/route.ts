@@ -10,45 +10,76 @@ import { getAuthenticatedAccount } from "@/lib/session";
 export async function GET(req: NextRequest) {
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
-  const totalKeys = env.groqApiKeys.length;
+  const keyEntries = env.groqApiKeyEntries;
+  const totalKeys = keyEntries.length;
   const usage = await readUsage();
   const model = usage.lastModel ?? env.groqModel;
   const now = Date.now();
 
-  const keys = Array.from({ length: totalKeys }, (_, keyIndex) => usage.get(model, keyIndex));
-  const knownKeys = keys.filter((key) => key !== undefined).length;
-  const latest = latestUsageForModel(keys);
+  const buckets = new Map<string, ReturnType<typeof usage.get>[]>();
+  keyEntries.forEach(({ orgBucket }, keyIndex) => {
+    const bucketEntries = buckets.get(orgBucket) ?? [];
+    bucketEntries.push(usage.get(model, keyIndex));
+    buckets.set(orgBucket, bucketEntries);
+  });
+  const bucketSnapshots = [...buckets].map(([orgBucket, entries]) => {
+    const latest = latestUsageForModel(entries);
+    const available = availability(latest, now);
+    const cooldownUntil = usage.rateLimitedUntil(model, orgBucket) ?? 0;
+    const rateLimited = cooldownUntil > now || Boolean(
+      latest &&
+      latest.status === "rate_limited" &&
+      ((latest.retryAfterSeconds !== null &&
+        now < latest.updatedAt + latest.retryAfterSeconds * 1000) ||
+        (available.requests !== null && available.requests < 1) ||
+        (available.tokens !== null && available.tokens < 1))
+    );
+    return { latest, available, rateLimited, cooldownUntil };
+  });
+  const latest = latestUsageForModel(bucketSnapshots.map(({ latest }) => latest));
   const currentAvailability = availability(latest, now);
   const remainingRequests =
     currentAvailability.requests === null ? null : Math.floor(currentAvailability.requests);
   const remainingTokens =
     currentAvailability.tokens === null ? null : Math.floor(currentAvailability.tokens);
-  const rateLimited = Boolean(
-    latest &&
-      latest.status === "rate_limited" &&
-      ((latest.retryAfterSeconds !== null &&
-        now < latest.updatedAt + latest.retryAfterSeconds * 1000) ||
-        (remainingRequests !== null && remainingRequests < 1) ||
-        (remainingTokens !== null && remainingTokens < 1))
+  const rateLimitedBucketCount = bucketSnapshots.filter(({ rateLimited }) => rateLimited).length;
+  const rateLimited = bucketSnapshots.length > 0 && rateLimitedBucketCount === bucketSnapshots.length;
+  const knownKeys = keyEntries.reduce(
+    (count, _, keyIndex) => count + (usage.get(model, keyIndex) ? 1 : 0),
+    0
   );
+  const blockedReason = rateLimited
+    ? bucketSnapshots.find(({ rateLimited: isLimited }) => isLimited)?.latest?.reason ?? null
+    : null;
+  const soonestResetSeconds = bucketSnapshots
+    .filter(({ rateLimited }) => rateLimited)
+    .map(({ cooldownUntil, latest: bucketLatest }) => {
+      const retryAt = cooldownUntil || (
+        bucketLatest?.retryAfterSeconds !== null && bucketLatest?.retryAfterSeconds !== undefined
+          ? bucketLatest.updatedAt + bucketLatest.retryAfterSeconds * 1000
+          : now + 10_000
+      );
+      return Math.max(0, (retryAt - now) / 1000);
+    })
+    .sort((a, b) => a - b)[0] ?? null;
 
   return NextResponse.json({
     model,
     totalKeys,
+    organizationBucketCount: buckets.size,
+    orgBucketMappingComplete: keyEntries.length > 0 && keyEntries.every(({ orgBucketConfigured }) => orgBucketConfigured),
     knownKeys,
     snapshotUpdatedAt: latest?.updatedAt ?? null,
     rateLimited,
-    blockedReason: rateLimited ? latest?.reason ?? null : null,
+    rateLimitedBucketCount,
+    blockedReason,
     persistenceWarning: usage.persistenceWarning,
     aggregate: {
       limitRequests: latest?.limitRequests ?? null,
       remainingRequests,
       limitTokens: latest?.limitTokens ?? null,
       remainingTokens,
-      soonestResetSeconds:
-        rateLimited && latest?.retryAfterSeconds != null
-          ? Math.max(0, (latest.updatedAt + latest.retryAfterSeconds * 1000 - now) / 1000)
-          : null,
+      soonestResetSeconds,
     },
   }, {
     headers: { "Cache-Control": "no-store, max-age=0" },

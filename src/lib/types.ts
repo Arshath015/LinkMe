@@ -109,6 +109,8 @@ export const RESUME_DOCUMENT_VERSION = 1;
 
 export type ResumeFormat = "domestic" | "gulf";
 
+export type ExperienceRewriteStatus = "rewritten" | "partially_rewritten" | "preserved_original";
+
 export interface ResolvedExperience {
   title: string;
   company: string;
@@ -118,6 +120,7 @@ export interface ResolvedExperience {
   bullets: string[];
   sourceExperienceId?: string;
   sourceBulletIds?: (string | null)[];
+  rewriteStatus?: ExperienceRewriteStatus;
 }
 
 export interface ResolvedEducation {
@@ -196,6 +199,7 @@ export interface GenerationRecord {
   updatedAt?: string;
   /** Version of the persisted resume PDF/DOCX rendering. */
   resumeDocumentVersion?: number;
+  generationOutcome?: "RESUME_PARTIAL_FALLBACK";
   createdAt: string;
   jobTitle: string;
   company: string;

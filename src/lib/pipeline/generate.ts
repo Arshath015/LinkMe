@@ -21,6 +21,7 @@ import { buildResumeDocx } from "@/lib/docx/resumeDocx";
 import { buildCoverLetterDocx } from "@/lib/docx/coverLetterDocx";
 import { renderDocxBuffer } from "@/lib/docx/render";
 import { saveGeneration, saveFile } from "@/lib/store";
+import { ResumePageLimitError } from "@/lib/pipeline/generation-errors";
 import type { GenerationRecord, ResumeFormat } from "@/lib/types";
 import type { ResumeTrack } from "@/lib/knowledge-base/types";
 import type { UserDataScope } from "@/lib/store";
@@ -36,6 +37,7 @@ export interface GenerateInput {
   /** JD keywords the candidate confirmed real experience with for this job. */
   confirmedKeywords?: string[];
   dataScope?: UserDataScope;
+  deadlineAt?: number;
 }
 
 export interface GenerateOutput {
@@ -43,10 +45,13 @@ export interface GenerateOutput {
   coverLetterParagraphs: string[];
 }
 
+export const GENERATION_DEADLINE_BUDGET_MS = 240_000;
+
 export async function runGenerationPipeline(input: GenerateInput): Promise<GenerateOutput> {
   const { jdText, format, additionalInfo, generateCoverLetter: wantsCoverLetter = false } = input;
   const track = input.track ?? "core-ai";
   const dataScope = input.dataScope ?? "legacy";
+  const deadlineAt = input.deadlineAt ?? Date.now() + GENERATION_DEADLINE_BUDGET_MS;
 
   const confirmedKeywords = input.confirmedKeywords ?? [];
   let jdAnalysis = input.jdAnalysis;
@@ -70,10 +75,10 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   // sure everything the candidate confirmed for this job is present.
   const kbNow = await getKnowledgeBase(track, dataScope);
   const resumeContent = ensureClaimedPlacements(selectedContent, confirmedKeywords, kbNow);
+  const resolvedResume = await resolveResume(resumeContent, format, track, dataScope);
+  const restructuredResume = await restructureResumeExperience(resolvedResume, { deadlineAt });
   const selected = topUpSkillsFromKnowledgeBase(
-    await restructureResumeExperience(
-      await resolveResume(resumeContent, format, track, dataScope)
-    ),
+    restructuredResume,
     jdAnalysis,
     kbNow
   );
@@ -81,9 +86,7 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const profilePhoto = format === "gulf" ? await getProfilePhoto(dataScope) : null;
   const fitted = await fitResumeToPageLimit(withConfirmed, profilePhoto ?? undefined);
   if (fitted.pages > MAX_RESUME_PAGES) {
-    throw new Error(
-      `This resume still needs ${fitted.pages} pages after compact formatting. Shorten experience, project, summary, or skills text in the Knowledge Base, then generate again. No experience or project content was removed.`
-    );
+    throw new ResumePageLimitError();
   }
   const resolved = fitted.resume;
 
@@ -137,6 +140,13 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const record: GenerationRecord = {
     id,
     resumeDocumentVersion: RESUME_DOCUMENT_VERSION,
+    ...(resolved.experience.some(
+      (experience) =>
+        experience.rewriteStatus === "preserved_original" ||
+        experience.rewriteStatus === "partially_rewritten"
+    )
+      ? { generationOutcome: "RESUME_PARTIAL_FALLBACK" as const }
+      : {}),
     createdAt: new Date().toISOString(),
     jobTitle: jdAnalysis.jobTitle || "Untitled role",
     company: jdAnalysis.company || "Unknown company",

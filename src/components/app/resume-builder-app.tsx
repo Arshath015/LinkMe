@@ -1,6 +1,10 @@
 "use client";
 
 import { readApi, errorText } from "@/lib/clientError";
+import {
+  PARTIAL_REWRITE_FALLBACK_MESSAGE,
+  resumeGenerationFailureMessage,
+} from "@/lib/pipeline/generation-messages";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -822,11 +826,18 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
       const res = await fetch("/api/generate", { method: "POST", body: fd });
       const data = await readApi(res);
       if (!res.ok) {
-        toast.error(data.error || "Generation failed.");
+        toast.error(resumeGenerationFailureMessage(data.code) || data.error || "Generation failed.");
         return;
       }
-      loadRecord(data as GenerationRecord);
-      toast.success(wantCoverLetter ? "Resume and cover letter generated." : "Resume generated.");
+      const generated = data as GenerationRecord;
+      loadRecord(generated);
+      toast.success(
+        generated.generationOutcome === "RESUME_PARTIAL_FALLBACK"
+          ? PARTIAL_REWRITE_FALLBACK_MESSAGE
+          : wantCoverLetter
+            ? "Resume and cover letter generated."
+            : "Resume generated."
+      );
     } catch (err) {
       toast.error(errorText(err));
     } finally {

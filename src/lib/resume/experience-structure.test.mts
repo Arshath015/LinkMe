@@ -8,9 +8,8 @@ import { buildResumeDocx } from "@/lib/docx/resumeDocx";
 import { renderDocxBuffer } from "@/lib/docx/render";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import {
-  assertExperienceRestructuringComplete,
+  collectExperienceBulletsToRewrite,
   restructureExperienceBullets,
-  collectLongExperienceBullets,
 } from "@/lib/resume/experience-structure";
 import { isExperienceBulletCoveredByProject } from "@/lib/resume/experience-bullets";
 import type { ResolvedResume } from "@/lib/types";
@@ -85,6 +84,7 @@ function evidence(source: string, start: string, end: string): string {
 
 function suggestion(
   id: string,
+  factId: string,
   source: string,
   bullets: {
     text: string;
@@ -95,7 +95,9 @@ function suggestion(
 ) {
   return {
     id,
+    factId,
     bullets: bullets.map(({ text, start, end, additionalEvidence = [] }) => ({
+      factId,
       text,
       evidenceQuotes: [
         evidence(source, start, end),
@@ -162,12 +164,16 @@ function productionStyleResume(): ResolvedResume {
 }
 
 function productionStyleSuggestions(resume: ResolvedResume) {
-  const sources = collectLongExperienceBullets(resume);
+  const sources = collectExperienceBulletsToRewrite(resume);
+  const source = (experienceIndex: number, bulletIndex: number) =>
+    sources.find((item) => item.experienceIndex === experienceIndex && item.bulletIndex === bulletIndex);
   const id = (experienceIndex: number, bulletIndex: number) =>
-    sources.find((source) => source.experienceIndex === experienceIndex && source.bulletIndex === bulletIndex)?.id ?? "";
+    source(experienceIndex, bulletIndex)?.id ?? "";
+  const factId = (experienceIndex: number, bulletIndex: number) =>
+    source(experienceIndex, bulletIndex)?.factId ?? "";
 
   return [
-    suggestion(id(0, 0), STAMP_SIZE_SOURCE, [
+    suggestion(id(0, 0), factId(0, 0), STAMP_SIZE_SOURCE, [
       {
         text: "Owned architecture, development, and production delivery of four AI platforms, including AI/ML and GPU workload deployment on GCP and CI/CD automation for testing, deployment, and model monitoring.",
         start: "Own architecture",
@@ -202,7 +208,7 @@ function productionStyleSuggestions(resume: ResolvedResume) {
         end: "LangGraph.",
       },
     ]),
-    suggestion(id(0, 1), STAMP_RAG_SOURCE, [
+    suggestion(id(0, 1), factId(0, 1), STAMP_RAG_SOURCE, [
       {
         text: "Built and deployed a Flask/Gunicorn RAG service on Azure App Service, using Azure AI Search to retrieve incident documents and Azure OpenAI to generate evidence-grounded root-cause analyses.",
         start: "Built and deployed",
@@ -214,7 +220,7 @@ function productionStyleSuggestions(resume: ResolvedResume) {
         end: "Kudu diagnostics.",
       },
     ]),
-    suggestion(id(0, 2), STAMP_OS_SOURCE, [
+    suggestion(id(0, 2), factId(0, 2), STAMP_OS_SOURCE, [
       {
         text: "Benchmarked six generation models, including a custom Flux LoRA, for STAMP OS, an AI orchestration system for fashion catalog production.",
         start: "Benchmarked 6 generation models",
@@ -227,7 +233,7 @@ function productionStyleSuggestions(resume: ResolvedResume) {
         end: "most cases",
       },
     ]),
-    suggestion(id(0, 3), STAMP_LEAD_OPS_SOURCE, [
+    suggestion(id(0, 3), factId(0, 3), STAMP_LEAD_OPS_SOURCE, [
       {
         text: "Developed Lead Ops AI to consolidate leads from six sources, classify them with AI, and route them to teams, reducing manual handling by 80%.",
         start: "Developed Lead Ops AI",
@@ -240,7 +246,7 @@ function productionStyleSuggestions(resume: ResolvedResume) {
         additionalEvidence: [{ start: "taking each lead", end: "one platform." }],
       },
     ]),
-    suggestion(id(1, 0), ALTOSSA_SOURCE, [
+    suggestion(id(1, 0), factId(1, 0), ALTOSSA_SOURCE, [
       {
         text: "Built an end-to-end Windows application (Python, PyQt) that converts one reference product photo into a precise 2D CAD line drawing and a lightweight 3D asset, cutting manual drafting effort by about 80%.",
         start: "Built an end-to-end",
@@ -282,7 +288,6 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
   assert.equal(result.restructuredCount, 5);
   assert.equal(result.fallbackCount, 0);
   assert.equal(result.unresolvedCount, 0);
-  assert.doesNotThrow(() => assertExperienceRestructuringComplete(result));
   assert.equal(result.deduplicatedCount, 4);
   assert.ok(stamp.bullets.length > input.experience[0].bullets.length);
   assert.ok(altossa.bullets.length > 1);
@@ -354,7 +359,7 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
 
 test("keeps the original source intact when model output is fragmented, duplicated, unsupported, or ungrammatical", () => {
   const input = productionStyleResume();
-  const sources = collectLongExperienceBullets(input);
+  const sources = collectExperienceBulletsToRewrite(input);
   const source = sources[0];
   assert.ok(source);
   const isolatedInput = structuredClone(input);
@@ -378,27 +383,40 @@ test("keeps the original source intact when model output is fragmented, duplicat
   for (const text of fragmentOutputs) {
     const result = restructureExperienceBullets(isolatedInput, [{
       id: source.id,
+      factId: source.factId,
       bullets: [{
+        factId: source.factId,
         text,
         evidenceQuotes: [evidence(STAMP_SIZE_SOURCE, "Own architecture", "production")],
       }],
     }]);
 
-    assert.equal(result.rejectionCounts.incomplete_or_unprofessional_bullet_at_0, 1, text);
+    assert.equal(result.rejectionCounts["incomplete-or-unprofessional-bullet"], 1, text);
     assert.equal(result.fallbackCount, 1);
     assert.equal(result.unresolvedCount, 1);
     assert.equal(result.resume.experience[0].bullets[0], STAMP_SIZE_SOURCE);
-    assert.throws(() => assertExperienceRestructuringComplete(result), /could not be generated/);
+    assert.equal(result.resume.experience[0].rewriteStatus, "preserved_original");
   }
+
+  const fallbackWithProjectDuplicate = structuredClone(isolatedInput);
+  fallbackWithProjectDuplicate.projects = [{
+    ...input.projects[0],
+    text: STAMP_SIZE_SOURCE,
+  }];
+  const preservedDuplicate = restructureExperienceBullets(fallbackWithProjectDuplicate, []);
+  assert.deepEqual(preservedDuplicate.resume.experience[0].bullets, [STAMP_SIZE_SOURCE]);
+  assert.equal(preservedDuplicate.resume.experience[0].rewriteStatus, "preserved_original");
 
   const unsupported = restructureExperienceBullets(isolatedInput, [{
     id: source.id,
+    factId: source.factId,
     bullets: [{
+      factId: source.factId,
       text: "Built four AI platforms with Kubernetes and achieved a 99% reduction in costs.",
       evidenceQuotes: [evidence(STAMP_SIZE_SOURCE, "Own architecture", "production")],
     }],
   }]);
-  assert.equal(unsupported.rejectionCounts.unsupported_anchor_at_0, 1);
+  assert.equal(unsupported.rejectionCounts["unsupported-anchor"], 1);
   assert.equal(unsupported.resume.experience[0].bullets[0], STAMP_SIZE_SOURCE);
 
   const ragResume = structuredClone(input);
@@ -414,8 +432,15 @@ test("keeps the original source intact when model output is fragmented, duplicat
   };
   const duplicate = restructureExperienceBullets(ragResume, [{
     id: "experience-0-bullet-0",
-    bullets: [duplicateBullet, structuredClone(duplicateBullet)],
+    factId: "stamp-rag",
+    bullets: [{
+      ...duplicateBullet,
+      factId: "stamp-rag",
+    }, {
+      ...structuredClone(duplicateBullet),
+      factId: "stamp-rag",
+    }],
   }]);
-  assert.equal(duplicate.rejectionCounts.duplicate_accomplishment, 1);
+  assert.equal(duplicate.rejectionCounts["duplicate-accomplishment"], 1);
   assert.equal(duplicate.resume.experience[0].bullets[0], STAMP_RAG_SOURCE);
 });

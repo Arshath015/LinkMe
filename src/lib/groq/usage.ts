@@ -6,13 +6,13 @@ import { env } from "@/lib/env.server";
 /**
  * Persisted snapshot of the rate-limit headers Groq returns for each of our
  * rotating API keys. It serves two purposes:
- *   1. the Groq client uses the newest organization-level snapshot for each
- *      model while rotating API keys, and
+ *   1. the Groq client uses the newest per-key snapshot within each configured
+ *      organization bucket while selecting a key for a model, and
  *   2. the UI displays that same provider-reported quota snapshot.
  *
  * Groq's limits are shared by organization and model. Header snapshots are
- * stored per (model, key) pair so the newest report can be selected without
- * counting key rotation as extra quota.
+ * stored per (model, key) pair, while cooldowns are stored per
+ * (organization bucket, model) pair.
  *
  * This has to be persisted (not just an in-memory module variable) because
  * Vercel runs each API route as a separate serverless function - they don't
@@ -44,6 +44,7 @@ interface UsageFile {
   entries: Record<string, KeyUsage>;
   quarantinedKeys?: Record<string, number>;
   rateLimitedUntilByModel?: Record<string, number>;
+  rateLimitedUntilByOrgModel?: Record<string, number>;
 }
 
 const USAGE_KEY = "groq/usage.json";
@@ -97,6 +98,31 @@ function validModelCooldowns(value: unknown, now = Date.now()): Record<string, n
   return valid;
 }
 
+export function orgModelCooldownKey(orgBucket: string, model: string): string {
+  return `${orgBucket}#${model}`;
+}
+
+function validOrgModelCooldowns(value: unknown, now = Date.now()): Record<string, number> {
+  if (!isRecord(value)) return {};
+  const valid: Record<string, number> = {};
+  for (const [key, until] of Object.entries(value)) {
+    const separator = key.indexOf("#");
+    const orgBucket = key.slice(0, separator);
+    const model = key.slice(separator + 1);
+    if (
+      separator > 0 &&
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(orgBucket) &&
+      /^[\w.-]+\/[\w.-]+$/.test(model) &&
+      typeof until === "number" &&
+      Number.isFinite(until) &&
+      until > now
+    ) {
+      valid[key] = until;
+    }
+  }
+  return valid;
+}
+
 function isKeyUsage(value: unknown): value is KeyUsage {
   if (!isRecord(value)) return false;
   return (
@@ -119,6 +145,7 @@ function isUsageFile(value: unknown): value is UsageFile {
   if (!isRecord(value) || value.version !== 2 || !isRecord(value.entries)) return false;
   if (value.lastModel !== null && typeof value.lastModel !== "string") return false;
   if ("rateLimitedUntilByModel" in value && !isRecord(value.rateLimitedUntilByModel)) return false;
+  if ("rateLimitedUntilByOrgModel" in value && !isRecord(value.rateLimitedUntilByOrgModel)) return false;
   return Object.values(value.entries).every(isKeyUsage);
 }
 
@@ -132,6 +159,7 @@ export function parseUsageFile(
         ...raw,
         quarantinedKeys: validQuarantinedKeys(raw.quarantinedKeys),
         rateLimitedUntilByModel: validModelCooldowns(raw.rateLimitedUntilByModel),
+        rateLimitedUntilByOrgModel: validOrgModelCooldowns(raw.rateLimitedUntilByOrgModel),
       },
       migrated: false,
     };
@@ -144,6 +172,7 @@ export function parseUsageFile(
         entries: {},
         quarantinedKeys: {},
         rateLimitedUntilByModel: {},
+        rateLimitedUntilByOrgModel: {},
       },
       migrated: false,
     };
@@ -199,6 +228,7 @@ export function parseUsageFile(
       entries,
       quarantinedKeys: {},
       rateLimitedUntilByModel: {},
+      rateLimitedUntilByOrgModel: {},
     },
     migrated: Object.keys(entries).length > 0,
   };
@@ -317,13 +347,14 @@ export interface UsageSnapshot {
   persistenceWarning: string | null;
   quarantinedKeys: ReadonlySet<string>;
   get(model: string, keyIndex: number): KeyUsage | undefined;
-  rateLimitedUntil(model: string): number | undefined;
+  rateLimitedUntil(model: string, orgBucket?: string): number | undefined;
 }
 
 /** What this server instance has seen most recently. */
 const seenHere = new Map<string, KeyUsage>();
 const quarantinedHere = new Map<string, number>();
 const rateLimitedModelsHere = new Map<string, number>();
+const rateLimitedOrgModelsHere = new Map<string, number>();
 let lastModelHere: string | null = null;
 
 function mergeSeenHere(file: UsageFile): UsageFile {
@@ -351,6 +382,15 @@ function mergeSeenHere(file: UsageFile): UsageFile {
     rateLimitedUntilByModel[model] = Math.max(rateLimitedUntilByModel[model] ?? 0, until);
   }
   file.rateLimitedUntilByModel = rateLimitedUntilByModel;
+  const rateLimitedUntilByOrgModel = validOrgModelCooldowns(file.rateLimitedUntilByOrgModel);
+  for (const [key, until] of rateLimitedOrgModelsHere) {
+    if (until <= now) {
+      rateLimitedOrgModelsHere.delete(key);
+      continue;
+    }
+    rateLimitedUntilByOrgModel[key] = Math.max(rateLimitedUntilByOrgModel[key] ?? 0, until);
+  }
+  file.rateLimitedUntilByOrgModel = rateLimitedUntilByOrgModel;
   return file;
 }
 
@@ -376,7 +416,11 @@ function mergeUsageFiles(current: UsageFile, incoming: UsageFile): UsageFile {
   for (const [model, until] of Object.entries(validModelCooldowns(incoming.rateLimitedUntilByModel))) {
     rateLimitedUntilByModel[model] = Math.max(rateLimitedUntilByModel[model] ?? 0, until);
   }
-  return { version: 2, lastModel, entries, quarantinedKeys, rateLimitedUntilByModel };
+  const rateLimitedUntilByOrgModel = validOrgModelCooldowns(current.rateLimitedUntilByOrgModel);
+  for (const [key, until] of Object.entries(validOrgModelCooldowns(incoming.rateLimitedUntilByOrgModel))) {
+    rateLimitedUntilByOrgModel[key] = Math.max(rateLimitedUntilByOrgModel[key] ?? 0, until);
+  }
+  return { version: 2, lastModel, entries, quarantinedKeys, rateLimitedUntilByModel, rateLimitedUntilByOrgModel };
 }
 
 async function readFile(): Promise<{ file: UsageFile; migrated: boolean }> {
@@ -435,6 +479,7 @@ export async function readUsage(): Promise<UsageSnapshot> {
     entries: {},
     quarantinedKeys: {},
     rateLimitedUntilByModel: {},
+    rateLimitedUntilByOrgModel: {},
   };
   let persistenceWarning = process.env.VERCEL && !env.blobToken ? VERCEL_STORAGE_WARNING : null;
   if (process.env.GROQ_USAGE_PERSIST === "false") persistenceWarning = "Usage history is not saved on this deployment.";
@@ -461,7 +506,18 @@ export async function readUsage(): Promise<UsageSnapshot> {
     persistenceWarning,
     quarantinedKeys: new Set(Object.keys(activeQuarantinedKeys(file.quarantinedKeys ?? {}))),
     get: (model, keyIndex) => file.entries[entryKey(model, keyIndex)],
-    rateLimitedUntil: (model) => file.rateLimitedUntilByModel?.[model],
+    rateLimitedUntil: (model, orgBucket) => {
+      const orgCooldowns = validOrgModelCooldowns(file.rateLimitedUntilByOrgModel);
+      const modelCooldowns = orgBucket
+        ? [orgCooldowns[orgModelCooldownKey(orgBucket, model)]]
+        : Object.entries(orgCooldowns)
+            .filter(([key]) => key.endsWith(`#${model}`))
+            .map(([, until]) => until);
+      const until = Math.max(file.rateLimitedUntilByModel?.[model] ?? 0, ...modelCooldowns.filter(
+        (value): value is number => typeof value === "number"
+      ));
+      return until > 0 ? until : undefined;
+    },
   };
 }
 
@@ -474,13 +530,15 @@ export async function recordUsage(
   updates: KeyUsage[],
   lastModel: string | null,
   quarantinedKeyNames: string[] = [],
-  rateLimitedUntilByModel: Record<string, number> = {}
+  rateLimitedUntilByModel: Record<string, number> = {},
+  rateLimitedUntilByOrgModel: Record<string, number> = {}
 ): Promise<void> {
   if (
     updates.length === 0 &&
     !lastModel &&
     quarantinedKeyNames.length === 0 &&
-    Object.keys(rateLimitedUntilByModel).length === 0
+    Object.keys(rateLimitedUntilByModel).length === 0 &&
+    Object.keys(rateLimitedUntilByOrgModel).length === 0
   ) return;
   for (const u of updates) seenHere.set(entryKey(u.model, u.keyIndex), u);
   if (lastModel) lastModelHere = lastModel;
@@ -492,6 +550,12 @@ export async function recordUsage(
     rateLimitedModelsHere.set(
       model,
       Math.max(rateLimitedModelsHere.get(model) ?? 0, blockedUntil)
+    );
+  }
+  for (const [key, blockedUntil] of Object.entries(validOrgModelCooldowns(rateLimitedUntilByOrgModel))) {
+    rateLimitedOrgModelsHere.set(
+      key,
+      Math.max(rateLimitedOrgModelsHere.get(key) ?? 0, blockedUntil)
     );
   }
   // Saves storage operations on hosts with a small monthly quota.

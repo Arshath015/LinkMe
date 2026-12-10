@@ -20,11 +20,12 @@ cover-letter files.
   selected type is used consistently for JD analysis, ATS alignment, and
   generation. Personal information is shared across types, and an uploaded
   JPG/PNG profile photo is included in Abroad/Gulf PDF and DOCX exports.
-- **Groq** (`src/lib/groq/client.ts`): server-only client that rotates across
-  all configured, numbered `GROQ_API_KEY_n` keys, retrying rate limits/5xx
-  with backoff before falling back to a secondary model. Organization-restricted
-  or invalid keys are quarantined for 24 hours in the usage snapshot, then
-  rechecked. Model output is
+- **Groq** (`src/lib/groq/client.ts`): server-only client that groups numbered
+  `GROQ_API_KEY_n` keys by optional, non-secret organization buckets. A 429
+  cools down that bucket for the affected model before trying another bucket
+  or model family. Without an explicit mapping, all keys share one conservative
+  fallback bucket. Organization-restricted or invalid keys are quarantined for
+  24 hours in the usage snapshot, then rechecked. Model output is
   sanitized (typographic dashes/quotes normalized) before it touches any
   document. The usage panel saves Groq's latest request/token limit headers in
   persistent storage, migrates legacy snapshots, and displays the provider
@@ -125,6 +126,8 @@ Create `.env.local` (gitignored) with at least:
 GROQ_API_KEY_1=...
 GROQ_API_KEY_2=...
 # Continue with GROQ_API_KEY_3, GROQ_API_KEY_4, and so on as needed
+# Optional: map key-slot numbers to opaque, non-secret organization buckets
+# GROQ_KEY_ORG_BUCKETS={"1":"org-a","2":"org-a","3":"org-b"}
 GROQ_MODEL=llama-3.3-70b-versatile
 GROQ_FALLBACK_MODEL=openai/gpt-oss-120b
 AUTH_SECRET=<a long random secret>
@@ -147,7 +150,8 @@ before changing storage providers or redeploying.
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `GROQ_API_KEY_n` (numbered from 1) | Yes | All non-empty numbered keys are loaded in numeric order; rate limits rotate per call, and organization-restricted or invalid keys are skipped for 24 hours |
+| `GROQ_API_KEY_n` (numbered from 1) | Yes | All non-empty numbered keys are loaded in numeric order; organization-restricted or invalid keys are skipped for 24 hours |
+| `GROQ_KEY_ORG_BUCKETS` | No | Optional JSON object mapping key-slot numbers to non-secret organization bucket labels, e.g. `{"1":"org-a","2":"org-a","3":"org-b"}`. Without it, all keys share one conservative cooldown bucket |
 | `GROQ_MODEL` | No (defaults to `llama-3.3-70b-versatile`) | Primary chat model |
 | `GROQ_FALLBACK_MODEL` | No (defaults to `openai/gpt-oss-120b`) | Used if the primary model fails on every key |
 | `BLOB_READ_WRITE_TOKEN` | Yes in production | Enable the Vercel Blob store integration in the project dashboard; it injects this automatically |

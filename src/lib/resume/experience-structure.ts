@@ -1,4 +1,4 @@
-import type { ResolvedResume } from "@/lib/types";
+import type { ExperienceRewriteStatus, ResolvedResume } from "@/lib/types";
 import {
   areNearDuplicateExperienceBullets,
   isExperienceBulletCoveredByProject,
@@ -6,6 +6,8 @@ import {
 
 export const MAX_EXPERIENCE_BULLET_CHARS = 320;
 const MAX_STRUCTURED_BULLETS_PER_SOURCE = 8;
+export const MAX_EXPERIENCE_MICROBATCH_BULLETS = 3;
+export const MAX_EXPERIENCE_MICROBATCH_SOURCE_CHARS = 6000;
 
 const FUNCTION_WORDS = new Set([
   "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by", "did", "do", "does",
@@ -41,6 +43,7 @@ const UNINFLECTED_ACTIONS = new Set([
 
 export interface ExperienceStructureSource {
   id: string;
+  factId: string;
   experienceIndex: number;
   bulletIndex: number;
   title: string;
@@ -49,12 +52,14 @@ export interface ExperienceStructureSource {
 }
 
 export interface GroundedExperienceBullet {
+  factId: string;
   text: string;
   evidenceQuotes: string[];
 }
 
 export interface ExperienceStructureSuggestion {
   id: string;
+  factId: string;
   bullets: GroundedExperienceBullet[];
 }
 
@@ -63,19 +68,10 @@ export interface ExperienceStructureResult {
   requestedCount: number;
   restructuredCount: number;
   fallbackCount: number;
+  preservedOriginalCount: number;
   unresolvedCount: number;
   deduplicatedCount: number;
   rejectionCounts: Record<string, number>;
-}
-
-export function assertExperienceRestructuringComplete(
-  result: Pick<ExperienceStructureResult, "unresolvedCount">
-): void {
-  if (result.unresolvedCount > 0) {
-    throw new Error(
-      "The resume could not be generated because one or more long experience entries could not be safely rewritten. Please retry or shorten those entries in the Knowledge Base."
-    );
-  }
 }
 
 function stem(token: string): string {
@@ -189,21 +185,33 @@ function hasDuplicateBullets(texts: string[]): boolean {
   );
 }
 
-function suggestionRejectionReason(
-  sourceText: string,
+export type ExperienceRewriteRejectionCode =
+  | "missing-output"
+  | "invalid-bullet-count"
+  | "invalid-bullet-shape"
+  | "invalid-fact-id"
+  | "incomplete-or-unprofessional-bullet"
+  | "unsupported-anchor"
+  | "weak-evidence-overlap"
+  | "duplicate-accomplishment"
+  | "missing-source-metric";
+
+export function validateExperienceStructureSuggestion(
+  source: ExperienceStructureSource,
   suggestion: ExperienceStructureSuggestion | undefined
-): string | null {
-  if (!suggestion) return "missing_output";
+): ExperienceRewriteRejectionCode | null {
+  if (!suggestion) return "missing-output";
+  if (suggestion.factId !== source.factId) return "invalid-fact-id";
   if (
     !Array.isArray(suggestion.bullets) ||
     suggestion.bullets.length < 1 ||
     suggestion.bullets.length > MAX_STRUCTURED_BULLETS_PER_SOURCE
   ) {
-    return "invalid_bullet_count";
+    return "invalid-bullet-count";
   }
 
   const outputs: string[] = [];
-  for (const [bulletIndex, bullet] of suggestion.bullets.entries()) {
+  for (const bullet of suggestion.bullets) {
     if (
       typeof bullet?.text !== "string" ||
       bullet.text.trim().length === 0 ||
@@ -216,79 +224,135 @@ function suggestionRejectionReason(
           typeof quote !== "string" ||
           quote.trim().length === 0 ||
           quote.trim().length > 900 ||
-          !sourceText.includes(quote.trim())
+            !source.text.includes(quote.trim())
       )
     ) {
-      return "invalid_bullet_shape";
+      return "invalid-bullet-shape";
     }
+    if (bullet.factId !== source.factId) return "invalid-fact-id";
     const text = bullet.text.trim();
     const evidenceQuotes = bullet.evidenceQuotes.map((quote) => quote.trim());
-    if (!isCompleteActionBullet(text)) return `incomplete_or_unprofessional_bullet_at_${bulletIndex}`;
-    if (unsupportedAnchors(text, evidenceQuotes).length > 0) return `unsupported_anchor_at_${bulletIndex}`;
-    if (!hasGroundedWording(text, evidenceQuotes)) return `weak_evidence_overlap_at_${bulletIndex}`;
+    if (!isCompleteActionBullet(text)) return "incomplete-or-unprofessional-bullet";
+    if (unsupportedAnchors(text, evidenceQuotes).length > 0) return "unsupported-anchor";
+    if (!hasGroundedWording(text, evidenceQuotes)) return "weak-evidence-overlap";
     outputs.push(text);
   }
 
-  if (hasDuplicateBullets(outputs)) return "duplicate_accomplishment";
-  if (missingSourceMetrics(sourceText, outputs.join(" ")).length > 0) return "missing_source_metric";
+  if (hasDuplicateBullets(outputs)) return "duplicate-accomplishment";
+  if (missingSourceMetrics(source.text, outputs.join(" ")).length > 0) return "missing-source-metric";
   return null;
 }
 
-export function collectLongExperienceBullets(resume: ResolvedResume): ExperienceStructureSource[] {
-  return resume.experience.flatMap((experience, experienceIndex) =>
-    experience.bullets.flatMap((text, bulletIndex) =>
-      text.trim().length > MAX_EXPERIENCE_BULLET_CHARS
-        ? [{
-            id: `experience-${experienceIndex}-bullet-${bulletIndex}`,
-            experienceIndex,
-            bulletIndex,
-            title: experience.title,
-            company: experience.company,
-            text,
-          }]
-        : []
-    )
-  );
+export function collectExperienceBulletsToRewrite(resume: ResolvedResume): ExperienceStructureSource[] {
+  return resume.experience.flatMap((experience, experienceIndex) => {
+    const entryChars = experience.bullets.reduce((total, bullet) => total + bullet.length, 0);
+    const needsRestructuring =
+      entryChars > 600 ||
+      experience.bullets.length > 4 ||
+      experience.bullets.some((bullet) => bullet.trim().length > MAX_EXPERIENCE_BULLET_CHARS);
+    if (!needsRestructuring) return [];
+
+    return experience.bullets.map((text, bulletIndex) => {
+      const id = `experience-${experienceIndex}-bullet-${bulletIndex}`;
+      return {
+        id,
+        factId: experience.sourceBulletIds?.[bulletIndex] ?? id,
+        experienceIndex,
+        bulletIndex,
+        title: experience.title,
+        company: experience.company,
+        text,
+      };
+    });
+  });
+}
+
+export function batchExperienceStructureSources(
+  sources: ExperienceStructureSource[]
+): ExperienceStructureSource[][] {
+  const grouped = new Map<number, ExperienceStructureSource[]>();
+  for (const source of sources) {
+    const entrySources = grouped.get(source.experienceIndex) ?? [];
+    entrySources.push(source);
+    grouped.set(source.experienceIndex, entrySources);
+  }
+
+  const batches: ExperienceStructureSource[][] = [];
+  for (const entrySources of grouped.values()) {
+    let batch: ExperienceStructureSource[] = [];
+    let sourceChars = 0;
+    for (const source of entrySources) {
+      if (source.text.length > MAX_EXPERIENCE_MICROBATCH_SOURCE_CHARS) continue;
+      if (
+        batch.length > 0 &&
+        (batch.length >= MAX_EXPERIENCE_MICROBATCH_BULLETS ||
+          sourceChars + source.text.length > MAX_EXPERIENCE_MICROBATCH_SOURCE_CHARS)
+      ) {
+        batches.push(batch);
+        batch = [];
+        sourceChars = 0;
+      }
+      batch.push(source);
+      sourceChars += source.text.length;
+    }
+    if (batch.length > 0) batches.push(batch);
+  }
+  return batches;
 }
 
 export function restructureExperienceBullets(
   resume: ResolvedResume,
-  suggestions: ExperienceStructureSuggestion[]
+  suggestions: ExperienceStructureSuggestion[],
+  rejectionOverrides: Partial<Record<string, ExperienceRewriteRejectionCode>> = {}
 ): ExperienceStructureResult {
-  const sources = collectLongExperienceBullets(resume);
+  const sources = collectExperienceBulletsToRewrite(resume);
+  const sourceById = new Map(sources.map((source) => [source.id, source]));
   const suggestionById = new Map(suggestions.map((suggestion) => [suggestion.id, suggestion]));
   let restructuredCount = 0;
   let fallbackCount = 0;
+  let preservedOriginalCount = 0;
   let deduplicatedCount = 0;
   const rejectionCounts: Record<string, number> = {};
 
   const experience = resume.experience.map((entry, experienceIndex) => {
     const bullets: string[] = [];
     const sourceBulletIds: (string | null)[] = [];
-    entry.bullets.forEach((sourceText, bulletIndex) => {
-      const source = sources.find(
-        (candidate) =>
-          candidate.experienceIndex === experienceIndex && candidate.bulletIndex === bulletIndex
-      );
-      const suggestion = source ? suggestionById.get(source.id) : undefined;
-      const rejectionReason = source ? suggestionRejectionReason(sourceText, suggestion) : null;
-      const valid = rejectionReason === null && suggestion ? suggestion.bullets : null;
-      const replacement = valid?.map((bullet) => bullet.text.trim()) ?? [sourceText];
+    let rewrittenInRole = 0;
+    let preservedInRole = 0;
 
-      if (valid) restructuredCount++;
-      else if (source) fallbackCount++;
-      if (source && rejectionReason) {
-        rejectionCounts[rejectionReason] = (rejectionCounts[rejectionReason] ?? 0) + 1;
+    entry.bullets.forEach((sourceText, bulletIndex) => {
+      const id = `experience-${experienceIndex}-bullet-${bulletIndex}`;
+      const source = sourceById.get(id);
+      const suggestion = source ? suggestionById.get(id) : undefined;
+      const rejectionCode = source
+        ? suggestion
+          ? validateExperienceStructureSuggestion(source, suggestion)
+          : rejectionOverrides[id] ?? "missing-output"
+        : null;
+      const valid = rejectionCode === null && suggestion ? suggestion.bullets : null;
+      const replacement = valid?.map((bullet) => bullet.text.trim()) ?? [sourceText];
+      const preserveVerbatim = Boolean(source && !valid);
+
+      if (valid) {
+        restructuredCount++;
+        rewrittenInRole++;
+      } else if (source) {
+        fallbackCount++;
+        preservedOriginalCount++;
+        preservedInRole++;
+      }
+      if (source && rejectionCode) {
+        rejectionCounts[rejectionCode] = (rejectionCounts[rejectionCode] ?? 0) + 1;
       }
 
-      for (const text of replacement.length > 0 ? replacement : [sourceText]) {
-        const duplicateOfProject = resume.projects.some((project) =>
+      for (const text of replacement) {
+        const duplicateOfProject = !preserveVerbatim && resume.projects.some((project) =>
           isExperienceBulletCoveredByProject(
             text,
             [project.name, project.subtitle ?? "", project.text].filter(Boolean).join(" ")
           )
         );
-        const duplicateInRole = bullets.some((existing) =>
+        const duplicateInRole = !preserveVerbatim && bullets.some((existing) =>
           areNearDuplicateExperienceBullets(existing, text)
         );
         if (duplicateOfProject || duplicateInRole) {
@@ -301,9 +365,16 @@ export function restructureExperienceBullets(
         }
       }
     });
+
+    let rewriteStatus: ExperienceRewriteStatus | undefined;
+    if (rewrittenInRole > 0 && preservedInRole > 0) rewriteStatus = "partially_rewritten";
+    else if (preservedInRole > 0) rewriteStatus = "preserved_original";
+    else if (rewrittenInRole > 0) rewriteStatus = "rewritten";
+
     return {
       ...entry,
       bullets,
+      ...(rewriteStatus ? { rewriteStatus } : {}),
       ...(entry.sourceBulletIds ? { sourceBulletIds } : {}),
     };
   });
@@ -318,6 +389,7 @@ export function restructureExperienceBullets(
     requestedCount: sources.length,
     restructuredCount,
     fallbackCount,
+    preservedOriginalCount,
     unresolvedCount,
     deduplicatedCount,
     rejectionCounts,

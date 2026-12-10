@@ -165,3 +165,25 @@ test("uses the freshest organization-level snapshot instead of counting key quot
 
   assert.equal(latestUsageForModel([older, undefined, newer]), newer);
 });
+
+test("parses organization-bucket cooldowns without accepting malformed or expired entries", () => {
+  const activeUntil = Date.now() + 60_000;
+  const parsed = parseUsageFile(
+    {
+      version: 2,
+      lastModel: null,
+      entries: {},
+      rateLimitedUntilByOrgModel: {
+        "org-a#openai/gpt-oss-20b": activeUntil,
+        "org-b#openai/gpt-oss-20b": Date.now() - 1,
+        "bad bucket#openai/gpt-oss-20b": activeUntil,
+        "org-a#not-a-model": activeUntil,
+      },
+    },
+    "openai/gpt-oss-120b"
+  );
+
+  assert.deepEqual(parsed.file.rateLimitedUntilByOrgModel, {
+    "org-a#openai/gpt-oss-20b": activeUntil,
+  });
+});

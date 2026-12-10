@@ -11,6 +11,7 @@ import {
   type KeyUsage,
 } from "./usage";
 import { availableGroqKeyIndices } from "./keys";
+import { orgModelCooldownKey } from "./usage";
 
 /**
  * Server-side Groq client with multi-key rotation and model fallback.
@@ -208,10 +209,8 @@ function supportsStrictJsonSchema(model: string): boolean {
   return STRICT_JSON_SCHEMA_MODELS.has(model);
 }
 
-function isStructuredSchemaUnsupported(failure: Failure): boolean {
-  return failure.status === 400 &&
-    /json[_ ]schema|structured outputs?|response[_ ]format/i.test(failure.message) &&
-    /not supported|unsupported|does not support/i.test(failure.message);
+function shouldFallbackToJsonObject(failure: Failure): boolean {
+  return failure.status === 400;
 }
 
 function modelFamily(model: string): string {
@@ -390,10 +389,14 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
   const updates = new Map<string, KeyUsage>();
   const perKeyLatest: LatestUsage = (model, keyIndex) =>
     updates.get(`${model}#${keyIndex}`) ?? usage.get(model, keyIndex);
-  const latest: LatestUsage = (model) =>
-    latestUsageForModel(
-      Array.from({ length: keys.length }, (_, keyIndex) => perKeyLatest(model, keyIndex))
+  const latest: LatestUsage = (model, keyIndex) => {
+    const orgBucket = keyEntries[keyIndex].orgBucket;
+    return latestUsageForModel(
+      keyIndices
+        .filter((index) => keyEntries[index].orgBucket === orgBucket)
+        .map((index) => perKeyLatest(model, index))
     );
+  };
   const note = (u: KeyUsage | null) => {
     if (u) updates.set(`${u.model}#${u.keyIndex}`, u);
   };
@@ -402,7 +405,8 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
   const newlyQuarantinedKeyNames = new Set<string>();
   let answeredBy: string | null = null;
   let deadlineExceeded = false;
-  const rateLimitedUntilByModel: Record<string, number> = {};
+  const rateLimitedUntilByOrgModel: Record<string, number> = {};
+  const orgBuckets = new Set(keyIndices.map((index) => keyEntries[index].orgBucket));
 
   try {
     const pendingModels = [...models];
@@ -418,15 +422,17 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
       const [model] = pendingModels.splice(modelIndex, 1);
       if (!model || isUnavailable(model)) continue;
 
-      const storedCooldown = usage.rateLimitedUntil(model);
-      if (storedCooldown && storedCooldown > Date.now()) {
+      const cooledBuckets = new Set(
+        [...orgBuckets].filter((orgBucket) => (usage.rateLimitedUntil(model, orgBucket) ?? 0) > Date.now())
+      );
+      if (cooledBuckets.size === orgBuckets.size) {
         failures.push({
           model,
           keyIndex: 0,
           keyName: "",
           kind: "rate_limited",
           status: 429,
-          message: "Model quota is in its provider retry window.",
+          message: "All configured organization buckets are in this model's provider retry window.",
         });
         lastRateLimitedFamily = modelFamily(model);
         continue;
@@ -434,9 +440,16 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
 
       let maxTokens = options.maxTokens ?? 4096;
       let badOutputs = 0;
-      let modelRateLimited = false;
+      let allOrgBucketsRateLimited = false;
       for (const keyIndex of orderKeys(keyIndices, model, latest)) {
         const keyName = keyEntries[keyIndex].name;
+        const orgBucket = keyEntries[keyIndex].orgBucket;
+        if (cooledBuckets.has(orgBucket)) continue;
+        const storedCooldown = usage.rateLimitedUntil(model, orgBucket);
+        if (storedCooldown && storedCooldown > Date.now()) {
+          cooledBuckets.add(orgBucket);
+          continue;
+        }
         if (quarantinedKeyNames.has(keyName)) continue;
         let failure: Failure | null = null;
         let sizeRetries = 0;
@@ -509,11 +522,11 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
             return content;
           } catch (err: unknown) {
             failure = describeFailure(err, model, keyIndex, keyName);
-            if (usingStrictSchema && isStructuredSchemaUnsupported(failure)) {
+            if (usingStrictSchema && shouldFallbackToJsonObject(failure)) {
               forceJsonObject = true;
               continue;
             }
-            if (err instanceof UnusableOutputError) {
+            if (err instanceof UnusableOutputError && err.failureKind === "truncated") {
               failure.finishReason = "length";
             }
             if (failure.kind === "rate_limited") {
@@ -533,12 +546,13 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
                   10
                 );
               const blockedUntil = Date.now() + waitSeconds * 1000;
-              rateLimitedUntilByModel[model] = Math.max(
-                rateLimitedUntilByModel[model] ?? 0,
+              const cooldownKey = orgModelCooldownKey(orgBucket, model);
+              rateLimitedUntilByOrgModel[cooldownKey] = Math.max(
+                rateLimitedUntilByOrgModel[cooldownKey] ?? 0,
                 blockedUntil
               );
+              cooledBuckets.add(orgBucket);
               failures.push(failure);
-              modelRateLimited = true;
               break;
             }
             failures.push(failure);
@@ -563,7 +577,13 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
         }
 
         if (deadlineExceeded) break modelPass;
-        if (modelRateLimited) break;
+        if (failure?.kind === "rate_limited") {
+          if (cooledBuckets.size >= orgBuckets.size) {
+            allOrgBucketsRateLimited = true;
+            break;
+          }
+          continue;
+        }
         if (!failure) continue;
         if (failure.kind === "organization_restricted" || failure.kind === "auth") {
           quarantinedKeyNames.add(failure.keyName);
@@ -588,7 +608,7 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
       }
 
       if (deadlineExceeded) break;
-      if (modelRateLimited) lastRateLimitedFamily = modelFamily(model);
+      if (allOrgBucketsRateLimited) lastRateLimitedFamily = modelFamily(model);
     }
   } catch (err) {
     logFailures(failures, Date.now() - callStartedAt);
@@ -598,7 +618,8 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
       [...updates.values()],
       answeredBy,
       [...newlyQuarantinedKeyNames],
-      rateLimitedUntilByModel
+      {},
+      rateLimitedUntilByOrgModel
     );
   }
 

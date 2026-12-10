@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { runGenerationPipeline } from "@/lib/pipeline/generate";
+import { GENERATION_DEADLINE_BUDGET_MS, runGenerationPipeline } from "@/lib/pipeline/generate";
+import { resumeGenerationFailure } from "@/lib/pipeline/generation-errors";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import { getKnowledgeBase, hasKnowledgeBaseTrack, hasResumeContent } from "@/lib/knowledge-base";
 import { findClaimEvidence } from "@/lib/matching/claim";
@@ -52,6 +53,7 @@ async function unsupportedConfirmedKeywords(
 }
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   if (!rateLimit(`generate:${account.id}`, 30, 60 * 60 * 1000)) {
@@ -133,6 +135,7 @@ export async function POST(req: NextRequest) {
       jdAnalysis: jdAnalysis ?? undefined,
       confirmedKeywords,
       dataScope: account.dataScope,
+      deadlineAt: Date.now() + GENERATION_DEADLINE_BUDGET_MS,
     });
 
     return NextResponse.json(result.record);
@@ -140,8 +143,21 @@ export async function POST(req: NextRequest) {
     if (err instanceof SuspiciousJobTextError) {
       return NextResponse.json({ error: err.message, refused: "injection" }, { status: 422 });
     }
-    console.error("generate failed", err);
-    const message = err instanceof Error ? err.message : "Generation failed.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const failure = resumeGenerationFailure(err);
+    console.error("[generate]", JSON.stringify({
+      event: "resume_generation_failed",
+      code: failure.code,
+      elapsedMs: Date.now() - startedAt,
+      ...failure.diagnostics,
+    }));
+    return NextResponse.json(
+      { error: failure.message, code: failure.code },
+      {
+        status: failure.status,
+        headers: failure.retryAfterSeconds
+          ? { "Retry-After": String(failure.retryAfterSeconds) }
+          : undefined,
+      }
+    );
   }
 }
