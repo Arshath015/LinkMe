@@ -1,22 +1,51 @@
 const COMPARISON_STOP_WORDS = new Set(["and", "are", "for", "from", "into", "the", "with"]);
 
+function comparisonStem(word: string, numberWords: Record<string, string>): string {
+  const mapped = numberWords[word] ?? word;
+  if (mapped === "classification") return "classify";
+  if (mapped.length > 6 && mapped.endsWith("ies")) return `${mapped.slice(0, -3)}y`;
+  if (mapped.length > 6 && mapped.endsWith("ing")) {
+    const base = mapped.slice(0, -3);
+    if (base === "rout") return "route";
+    if (base.endsWith("at")) return `${base}e`;
+    return base.length > 2 && base.at(-1) === base.at(-2) ? base.slice(0, -1) : base;
+  }
+  if (mapped.length > 5 && mapped.endsWith("ed")) {
+    const base = mapped.slice(0, -2);
+    if (base.endsWith("at")) return `${base}e`;
+    return base.length > 2 && base.at(-1) === base.at(-2) ? base.slice(0, -1) : base;
+  }
+  if (mapped.length > 4 && mapped.endsWith("s") && !mapped.endsWith("ss")) return mapped.slice(0, -1);
+  return mapped;
+}
+
 function comparisonTokens(value: string): Set<string> {
+  const numberWords: Record<string, string> = {
+    zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5",
+    six: "6", seven: "7", eight: "8", nine: "9", ten: "10",
+  };
+  const tokens = value.toLowerCase().normalize("NFKC").match(/[\p{L}\p{N}+#.]+/gu) ?? [];
   return new Set(
-    value
-      .toLowerCase()
-      .normalize("NFKC")
-      .match(/[\p{L}\p{N}+#.]+/gu)
-      ?.filter((word) => word.length > 2 && !COMPARISON_STOP_WORDS.has(word)) ?? []
+    tokens
+      .filter((word) => !COMPARISON_STOP_WORDS.has(word))
+      .map((word) => comparisonStem(word, numberWords))
+      .filter((word) => word.length > 2 || /^\d+$/.test(word))
   );
 }
 
 export function experienceBulletNumericDetails(value: string): string[] {
-  return value.match(/(?:[$€£]\s*)?\b\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion))?\b/gi) ?? [];
+  const numeric = value.match(/(?:[$€£]\s*)?\b\d[\d,.]*(?:\s?%|\s?(?:x|k|m|b|million|billion))?\b/gi) ?? [];
+  const numberWords: Record<string, string> = {
+    zero: "0", one: "1", two: "2", three: "3", four: "4", five: "5",
+    six: "6", seven: "7", eight: "8", nine: "9", ten: "10",
+  };
+  const spelled = value.match(/\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten)\b/gi) ?? [];
+  return [...numeric, ...spelled.map((word) => numberWords[word.toLowerCase()])];
 }
 
 export function areNearDuplicateExperienceBullets(first: string, second: string): boolean {
-  const firstNumbers = experienceBulletNumericDetails(first).map((value) => value.toLowerCase());
-  const secondNumbers = experienceBulletNumericDetails(second).map((value) => value.toLowerCase());
+  const firstNumbers = experienceBulletNumericDetails(first).map((value) => value.toLowerCase()).sort();
+  const secondNumbers = experienceBulletNumericDetails(second).map((value) => value.toLowerCase()).sort();
   if (JSON.stringify(firstNumbers) !== JSON.stringify(secondNumbers)) return false;
 
   const a = comparisonTokens(first);
@@ -24,4 +53,16 @@ export function areNearDuplicateExperienceBullets(first: string, second: string)
   if (Math.min(a.size, b.size) < 3) return false;
   const shared = [...a].filter((word) => b.has(word)).length;
   return shared >= 3 && shared / Math.min(a.size, b.size) >= 0.8;
+}
+
+export function isExperienceBulletCoveredByProject(bullet: string, projectText: string): boolean {
+  const bulletNumbers = experienceBulletNumericDetails(bullet).map((value) => value.toLowerCase());
+  const projectNumbers = new Set(experienceBulletNumericDetails(projectText).map((value) => value.toLowerCase()));
+  if (!bulletNumbers.every((number) => projectNumbers.has(number))) return false;
+
+  const bulletTokens = comparisonTokens(bullet);
+  const projectTokens = comparisonTokens(projectText);
+  if (bulletTokens.size < 3) return false;
+  const shared = [...bulletTokens].filter((word) => projectTokens.has(word)).length;
+  return shared >= 3 && shared / bulletTokens.size >= 0.7;
 }

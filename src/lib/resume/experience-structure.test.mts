@@ -8,9 +8,11 @@ import { buildResumeDocx } from "@/lib/docx/resumeDocx";
 import { renderDocxBuffer } from "@/lib/docx/render";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import {
+  assertExperienceRestructuringComplete,
   restructureExperienceBullets,
   collectLongExperienceBullets,
 } from "@/lib/resume/experience-structure";
+import { isExperienceBulletCoveredByProject } from "@/lib/resume/experience-bullets";
 import type { ResolvedResume } from "@/lib/types";
 import ts from "typescript";
 
@@ -84,13 +86,21 @@ function evidence(source: string, start: string, end: string): string {
 function suggestion(
   id: string,
   source: string,
-  bullets: { text: string; start: string; end: string }[]
+  bullets: {
+    text: string;
+    start: string;
+    end: string;
+    additionalEvidence?: { start: string; end: string }[];
+  }[]
 ) {
   return {
     id,
-    bullets: bullets.map(({ text, start, end }) => ({
+    bullets: bullets.map(({ text, start, end, additionalEvidence = [] }) => ({
       text,
-      evidenceQuote: evidence(source, start, end),
+      evidenceQuotes: [
+        evidence(source, start, end),
+        ...additionalEvidence.map((quote) => evidence(source, quote.start, quote.end)),
+      ],
     })),
   };
 }
@@ -130,8 +140,21 @@ function productionStyleResume(): ResolvedResume {
       },
     ],
     education: [],
-    skills: [],
-    projects: [],
+    skills: [{ category: "AI Engineering", items: "Python, PySpark, React, TypeScript, Flask, Azure, AWS, GCP" }],
+    projects: [
+      {
+        name: "STAMP OS",
+        stack: "Flux LoRA, CLIP",
+        text: STAMP_OS_SOURCE,
+        sourceProjectId: "stamp-os-project",
+      },
+      {
+        name: "Lead Ops AI",
+        stack: "AI classification, CRM",
+        text: STAMP_LEAD_OPS_SOURCE,
+        sourceProjectId: "lead-ops-project",
+      },
+    ],
     certifications: [],
     includePublications: false,
     includeLeadership: false,
@@ -146,100 +169,75 @@ function productionStyleSuggestions(resume: ResolvedResume) {
   return [
     suggestion(id(0, 0), STAMP_SIZE_SOURCE, [
       {
-        text: "Owned architecture, development, and delivery of four AI platforms end to end, from requirements to production.",
+        text: "Owned architecture, development, and production delivery of four AI platforms, including AI/ML and GPU workload deployment on GCP and CI/CD automation for testing, deployment, and model monitoring.",
         start: "Own architecture",
-        end: "production",
-      },
-      {
-        text: "AI/ML workload deployment, GPU workloads, automation and deployment on GCP, and model monitoring.",
-        start: "including AI/ML workload deployment",
         end: "model monitoring",
+        additionalEvidence: [{ start: "applying DevOps fundamentals", end: "in production" }],
       },
       {
-        text: "Worked directly with clients on demos and rollout, handling customer inquiries.",
+        text: "Partnered with clients as a Forward Deployed Engineer to identify problems, define requirements, run demos, support rollouts, handle customer inquiries, and iterate on solutions.",
         start: "working directly",
         end: "customer inquiries",
+        additionalEvidence: [{ start: "As a Forward Deployed Engineer", end: "solution iterations" }],
       },
       {
-        text: "Container orchestration and Computer Vision with Google Cloud Platform: vision model, Drive API, and image generation model.",
-        start: "using container orchestration",
-        end: "image generation model)",
+        text: "Built ETL ingestion pipelines to load source data into centralized cloud storage for model training, with automated data-quality checks.",
+        start: "performed data onboarding",
+        end: "throughout",
+        additionalEvidence: [{ start: "Built ETL pipelines", end: "data handling projects" }],
       },
       {
-        text: "CI/CD pipeline development was used for data engineering and data analysis over various projects with PySpark.",
-        start: "and CI/CD pipeline development",
+        text: "Applied PySpark to data engineering and data analysis across projects.",
+        start: "CI/CD pipeline development",
         end: "with PySpark",
       },
       {
-        text: "Handled databases with Supabase, Azure, and AWS for SQL schema development, migration, and management.",
+        text: "Managed SQL schemas, migrations, and databases across Supabase, Azure, and AWS.",
         start: "and handling databases",
         end: "management.",
       },
       {
-        text: "Built ETL pipelines (Extra Transfer Load) for data handling projects.",
-        start: "Built ETL pipelines",
-        end: "data handling projects",
-      },
-      {
-        text: "Used frontend frameworks: React, Typescript, HTML, CSS, JS, Streamlit, and Flask.",
-        start: "Used Frontend framework",
-        end: "Flask.",
-      },
-      {
-        text: "As a Forward Deployed Engineer, worked directly facing client for discovering, identifying problems, understanding requirement, delivering insights, and solution iterations.",
-        start: "As a Forward Deployed Engineer",
-        end: "solution iterations",
-      },
-      {
-        text: "Applied DevOps fundamentals, CI/CD pipelines, and version control to automate testing, deployment, and continuous monitoring of machine learning models in production.",
-        start: "applying DevOps fundamentals",
-        end: "in production",
-      },
-      {
-        text: "Performed data onboarding by creating automated ingestion pipelines to extract, transform, and load raw data into centralized cloud storage for model training, incorporating data quality checks.",
-        start: "performed data onboarding",
-        end: "throughout",
-      },
-      {
-        text: "Marketing Analytics to optimize lead automation and campaign performance, leveraging MCP to connect AI models with external tools, APIs, and data sources as explored in my work with LangChain and LangGraph.",
+        text: "Connected AI models to external tools, APIs, and data sources with MCP, LangChain, and LangGraph to support lead automation and campaign optimization.",
         start: "Marketing Analytics",
         end: "LangGraph.",
       },
     ]),
     suggestion(id(0, 1), STAMP_RAG_SOURCE, [
       {
-        text: "Built and deployed a RAG-based root-cause-analysis service (Flask, Gunicorn) on Azure App Service, using Azure AI Search to retrieve indexed incident documents.",
+        text: "Built and deployed a Flask/Gunicorn RAG service on Azure App Service, using Azure AI Search to retrieve incident documents and Azure OpenAI to generate evidence-grounded root-cause analyses.",
         start: "Built and deployed",
-        end: "incident documents",
+        end: "grounded in evidence.",
       },
       {
-        text: "Azure OpenAI generated answers grounded in evidence; shipped through Azure DevOps CI/CD and debugged production issues with Log Stream and Kudu diagnostics.",
-        start: "Azure OpenAI",
+        text: "Shipped the service through Azure DevOps CI/CD and debugged production issues with Log Stream and Kudu diagnostics.",
+        start: "Shipped through",
         end: "Kudu diagnostics.",
       },
     ]),
     suggestion(id(0, 2), STAMP_OS_SOURCE, [
       {
-        text: "Built STAMP OS, an AI orchestration system for fashion catalog production, and benchmarked 6 generation models, including a custom Flux LoRA.",
-        start: "Built STAMP OS",
+        text: "Benchmarked six generation models, including a custom Flux LoRA, for STAMP OS, an AI orchestration system for fashion catalog production.",
+        start: "Benchmarked 6 generation models",
         end: "Flux LoRA",
+        additionalEvidence: [{ start: "Built STAMP OS", end: "fashion catalog production." }],
       },
       {
-        text: "Built a routing engine that assigns each garment to the best performing model and designed a quality scoring layer using CLIP similarity to auto-select the best 3 to 5 variants, removing manual review.",
+        text: "Built a routing engine to assign each garment to the best-performing model and used CLIP similarity to select the best 3 to 5 variants, removing manual review in most cases.",
         start: "built a routing engine",
         end: "most cases",
       },
     ]),
     suggestion(id(0, 3), STAMP_LEAD_OPS_SOURCE, [
       {
-        text: "Developed Lead Ops AI, consolidating leads from 6 sources into one database with AI classification and team routing, cutting repetitive manual handling by 80%.",
+        text: "Developed Lead Ops AI to consolidate leads from six sources, classify them with AI, and route them to teams, reducing manual handling by 80%.",
         start: "Developed Lead Ops AI",
         end: "80%.",
       },
       {
-        text: "Added a lead generation and sales outreach CRM module to find, research, and qualify thousands of leads through bulk imports, ICP filtering, AI research, personalized email drafting, email tracking, and automated follow-ups.",
+        text: "Built a sales-outreach CRM module with bulk imports, ICP filtering, AI research, personalized emails, tracking, and automated follow-ups, taking leads from discovery through engagement in one platform.",
         start: "Added a lead generation",
         end: "automated follow-ups",
+        additionalEvidence: [{ start: "taking each lead", end: "one platform." }],
       },
     ]),
     suggestion(id(1, 0), ALTOSSA_SOURCE, [
@@ -249,24 +247,25 @@ function productionStyleSuggestions(resume: ResolvedResume) {
         end: "80%.",
       },
       {
-        text: "Leveraged Google Cloud Platform, its vision model, Drive API, image generation model, containers, and container orchestration for automation and deployment on GCP.",
+        text: "Deployed vision and image-generation workflows on Google Cloud Platform, using Drive API, containers, and orchestration to automate model operations.",
         start: "Leveraging Google Cloud Platform",
         end: "deployment on GCP",
       },
       {
-        text: "Performed deployment of AI/ML workloads and monitoring of models; handled GPU workloads for training and monetized model tracking and API usage.",
+        text: "Managed AI/ML and GPU workloads for model training and monitoring, including monetized model tracking and API usage.",
         start: "performing deployment",
         end: "API usage",
       },
       {
-        text: "Wrapped trained models into reliable APIs and integrated them directly into user-facing applications to deliver real-time, scalable AI features, demonstrating Product Engineering.",
+        text: "Integrated trained models into user-facing applications through reliable APIs, enabling real-time AI features.",
         start: "I wrap trained models",
-        end: "Product Engineering.",
+        end: "real-time, scalable AI features",
       },
       {
-        text: "Created the training dataset from scratch: collected 3D furniture renders and wrote a Blender (Python) script to capture each model from 50 camera angles, producing 1,000+ labeled image samples that tie each view to its clean line-art target, using CI/CD pipeline development for data.",
+        text: "Wrote a Blender/Python script to capture furniture renders from 50 camera angles, producing 1,000+ labeled image-to-line-art samples; developed CI/CD pipelines for the data workflow.",
         start: "Created the training dataset",
-        end: "for data.",
+        end: "clean line-art target",
+        additionalEvidence: [{ start: "using CI/CD pipeline development", end: "for data." }],
       },
     ]),
   ];
@@ -283,16 +282,39 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
   assert.equal(result.restructuredCount, 5);
   assert.equal(result.fallbackCount, 0);
   assert.equal(result.unresolvedCount, 0);
+  assert.doesNotThrow(() => assertExperienceRestructuringComplete(result));
+  assert.equal(result.deduplicatedCount, 4);
   assert.ok(stamp.bullets.length > input.experience[0].bullets.length);
   assert.ok(altossa.bullets.length > 1);
   assert.equal(stamp.company, "Stampsize");
   assert.equal(stamp.dateRange, "Mar 2026 - Sep 2026");
   assert.equal(altossa.company, "Altossa Projects LLP");
   assert.equal(altossa.dateRange, "May 2025 - Feb 2026");
-  assert.equal(stamp.sourceBulletIds?.filter((id) => id === "stamp-architecture").length, 12);
+  assert.equal(stamp.sourceBulletIds?.filter((id) => id === "stamp-architecture").length, 6);
+  assert.deepEqual(stamp.sourceBulletIds?.slice(-2), ["stamp-rag", "stamp-rag"]);
   assert.deepEqual(altossa.sourceBulletIds, Array(5).fill("altossa-product"));
   assert.ok([...stamp.bullets, ...altossa.bullets].every((bullet) => bullet.length <= 320));
-  assert.ok(stamp.bullets.some((bullet) => bullet.includes("80%")));
+  assert.ok(stamp.bullets.every((bullet) =>
+    /^(Owned|Partnered|Built|Applied|Managed|Connected|Shipped)\b/.test(bullet)
+  ));
+  assert.ok(altossa.bullets.every((bullet) =>
+    /^(Built|Deployed|Managed|Integrated|Created|Developed|Wrote)\b/.test(bullet)
+  ));
+  assert.ok(!stamp.bullets.includes("Handling customer inquiries."));
+  assert.ok(!stamp.bullets.includes("As a Forward Deployed Engineer."));
+  assert.ok(!stamp.bullets.includes("Follow-up in one platform."));
+  assert.ok(!stamp.bullets.some((bullet) => /Built STAMP OS|Developed Lead Ops AI/.test(bullet)));
+  assert.ok(result.resume.projects.some((project) => project.name === "Lead Ops AI" && project.text.includes("80%")));
+  assert.ok(result.resume.experience.every((entry) =>
+    entry.bullets.every((bullet) =>
+      result.resume.projects.every((project) =>
+        !isExperienceBulletCoveredByProject(
+          bullet,
+          [project.name, project.subtitle ?? "", project.text].filter(Boolean).join(" ")
+        )
+      )
+    )
+  ));
   assert.ok(altossa.bullets.some((bullet) => bullet.includes("1,000+")));
 
   const pdf = await renderResumePdf(result.resume);
@@ -315,36 +337,85 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
     assert.match(normalized, /1,000\+/);
     assert.match(normalized, /50 camera angles/);
     assert.match(normalized, /80%/);
-    assert.match(normalized, /Computer Vision/);
-    assert.match(normalized, /LangChain and LangGraph/);
     assert.match(normalized, /PyQt/);
     assert.match(normalized, /CI\/CD/);
+    for (const bullet of [...stamp.bullets, ...altossa.bullets]) {
+      assert.ok(normalized.includes(bullet), `Rendered output did not preserve the complete bullet: ${bullet}`);
+    }
+    assert.match(normalized, /Benchmarked 6 generation models/);
+    assert.match(normalized, /Added a lead generation and sales outreach CRM module/);
+    assert.match(normalized, /handle customer inquiries/);
+    assert.doesNotMatch(normalized, /Handling customer inquiries\./);
+    assert.doesNotMatch(normalized, /As a Forward Deployed Engineer\./);
+    assert.doesNotMatch(normalized, /Follow-up in one platform\./);
+    assert.doesNotMatch(normalized, /I wrap trained models/);
   }
 });
 
-test("rejects unsupported, uncited, or overlong model restructuring and falls back without losing metrics", () => {
+test("keeps the original source intact when model output is fragmented, duplicated, unsupported, or ungrammatical", () => {
   const input = productionStyleResume();
   const sources = collectLongExperienceBullets(input);
   const source = sources[0];
   assert.ok(source);
+  const isolatedInput = structuredClone(input);
+  isolatedInput.experience = [{
+    ...isolatedInput.experience[0],
+    bullets: [STAMP_SIZE_SOURCE],
+    sourceBulletIds: ["stamp-architecture"],
+  }];
+  isolatedInput.projects = [];
 
-  const result = restructureExperienceBullets(input, [{
+  const fragmentOutputs = [
+    "Handling customer inquiries.",
+    "As a Forward Deployed Engineer.",
+    "Follow-up in one platform.",
+    "Used React, TypeScript, Flask, and AWS.",
+    "I built four AI platforms.",
+    "Built four AI platforms and deploys them.",
+    "Built four AI platforms and integrate them with APIs.",
+    "Built four AI platforms. Improved model monitoring.",
+  ];
+  for (const text of fragmentOutputs) {
+    const result = restructureExperienceBullets(isolatedInput, [{
+      id: source.id,
+      bullets: [{
+        text,
+        evidenceQuotes: [evidence(STAMP_SIZE_SOURCE, "Own architecture", "production")],
+      }],
+    }]);
+
+    assert.equal(result.rejectionCounts.incomplete_or_unprofessional_bullet_at_0, 1, text);
+    assert.equal(result.fallbackCount, 1);
+    assert.equal(result.unresolvedCount, 1);
+    assert.equal(result.resume.experience[0].bullets[0], STAMP_SIZE_SOURCE);
+    assert.throws(() => assertExperienceRestructuringComplete(result), /could not be generated/);
+  }
+
+  const unsupported = restructureExperienceBullets(isolatedInput, [{
     id: source.id,
-    bullets: [
-      {
-        text: "Invented a 99% improvement using Kubernetes.",
-        evidenceQuote: "Owned architecture, development, and delivery",
-      },
-      {
-        text: "Another unsupported sentence.",
-        evidenceQuote: "This quote is not in the source.",
-      },
-    ],
+    bullets: [{
+      text: "Built four AI platforms with Kubernetes and achieved a 99% reduction in costs.",
+      evidenceQuotes: [evidence(STAMP_SIZE_SOURCE, "Own architecture", "production")],
+    }],
   }]);
+  assert.equal(unsupported.rejectionCounts.unsupported_anchor_at_0, 1);
+  assert.equal(unsupported.resume.experience[0].bullets[0], STAMP_SIZE_SOURCE);
 
-  assert.ok(result.fallbackCount > 0);
-  assert.ok(result.resume.experience[0].bullets.some((bullet) => bullet.includes("four AI platforms")));
-  assert.ok(result.resume.experience[0].bullets.some((bullet) => bullet.includes("1,000+")) === false);
-  assert.ok(result.resume.experience[1].bullets.some((bullet) => bullet.includes("1,000+")));
-  assert.ok(result.resume.experience[0].bullets.every((bullet) => !bullet.includes("Kubernetes")));
+  const ragResume = structuredClone(input);
+  ragResume.experience = [{
+    ...ragResume.experience[0],
+    bullets: [STAMP_RAG_SOURCE],
+    sourceBulletIds: ["stamp-rag"],
+  }];
+  ragResume.projects = [];
+  const duplicateBullet = {
+    text: "Built and deployed a RAG service on Azure App Service using Azure AI Search and Azure OpenAI.",
+    evidenceQuotes: [evidence(STAMP_RAG_SOURCE, "Built and deployed", "grounded in evidence.")],
+  };
+  const duplicate = restructureExperienceBullets(ragResume, [{
+    id: "experience-0-bullet-0",
+    bullets: [duplicateBullet, structuredClone(duplicateBullet)],
+  }]);
+  assert.equal(duplicate.rejectionCounts.duplicate_accomplishment, 1);
+  assert.equal(duplicate.resume.experience[0].bullets[0], STAMP_RAG_SOURCE);
 });
