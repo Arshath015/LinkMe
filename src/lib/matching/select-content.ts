@@ -138,7 +138,7 @@ You may:
 - Select which bullets represent each experience entry (by id) and their order.
 - Choose between each bullet's listed wordings ("wording 0" is the canonical text, "wording 1" and up are alternative phrasings of the same fact) by giving the wording NUMBER, whichever phrasing best fits the target role. You never write bullet text yourself.
 
-DEPTH: Choose up to 4 relevant bullets for each role, ordered by relevance. The final resume retains every experience entry and includes up to four factual bullets per role.
+DEPTH: Choose up to 4 relevant source bullets for each role, ordered by relevance. The final resume retains every experience entry. A downstream evidence-validated step may split an overloaded source bullet into multiple focused resume bullets.
 
 QUALITY: Prefer a concise, standalone bullet about one project, responsibility, technical contribution, or measurable outcome. Avoid selecting near-duplicate bullets or bullets that combine unrelated work. Prefer a shorter stored wording only when it preserves the source's metrics and relevant JD terms. Do not copy tools from a linked project into a bullet unless that bullet itself supports their use. Use project links only to associate work with the correct employer; they do not prove that every bullet used the project's tools.
 

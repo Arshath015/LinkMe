@@ -5,6 +5,7 @@ import { selectTailoredContent } from "@/lib/matching/select-content";
 import { generateCoverLetter } from "@/lib/matching/generate-cover-letter";
 import { computeAtsScore } from "@/lib/matching/ats-score";
 import { resolveResume } from "@/lib/resume/resolve";
+import { restructureResumeExperience } from "@/lib/resume/experience-structure.server";
 import { getKnowledgeBase, getProfilePhoto } from "@/lib/knowledge-base";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { CoverLetterDocument } from "@/lib/pdf/templates/CoverLetterDocument";
@@ -70,7 +71,9 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const kbNow = await getKnowledgeBase(track, dataScope);
   const resumeContent = ensureClaimedPlacements(selectedContent, confirmedKeywords, kbNow);
   const selected = topUpSkillsFromKnowledgeBase(
-    await resolveResume(resumeContent, format, track, dataScope),
+    await restructureResumeExperience(
+      await resolveResume(resumeContent, format, track, dataScope)
+    ),
     jdAnalysis,
     kbNow
   );

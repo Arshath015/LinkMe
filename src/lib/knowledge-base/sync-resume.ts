@@ -157,18 +157,47 @@ export async function synchronizeResumeEditsToKnowledgeBase(
       !beforeIds ||
       !editedIds ||
       beforeIds.length !== before.bullets.length ||
-      editedIds.length !== edited.bullets.length ||
-      new Set(beforeIds.filter((id): id is string => Boolean(id))).size !== beforeIds.filter(Boolean).length ||
-      new Set(editedIds.filter((id): id is string => Boolean(id))).size !== editedIds.filter(Boolean).length
+      editedIds.length !== edited.bullets.length
     ) {
       skipped.push(`Experience bullets for "${edited.company}" could not be mapped safely.`);
       continue;
     }
+    const idCounts = (ids: (string | null)[]) => {
+      const result = new Map<string, number>();
+      for (const id of ids) {
+        if (id) result.set(id, (result.get(id) ?? 0) + 1);
+      }
+      return result;
+    };
+    const oldCounts = idCounts(beforeIds);
+    const newCounts = idCounts(editedIds);
+    const restructuredIds = new Set(
+      [...oldCounts, ...newCounts]
+        .filter(([id, count]) => count > 1 || (oldCounts.get(id) ?? 0) > 1)
+        .map(([id]) => id)
+    );
+    for (const bulletId of restructuredIds) {
+      const oldGroup = beforeIds.flatMap((id, index) => id === bulletId ? [before.bullets[index]] : []);
+      const newGroup = editedIds.flatMap((id, index) => id === bulletId ? [edited.bullets[index]] : []);
+      if (JSON.stringify(oldGroup) !== JSON.stringify(newGroup)) {
+        skipped.push(
+          `A restructured bullet for "${edited.company}" was not synchronized because its source text is shared across multiple output bullets.`
+        );
+      }
+    }
     const oldById = new Map(
-      beforeIds.flatMap((id, index) => id ? [[id, before.bullets[index]] as const] : [])
+      beforeIds.flatMap((id, index) =>
+        id && oldCounts.get(id) === 1 && (newCounts.get(id) ?? 0) <= 1
+          ? [[id, before.bullets[index]] as const]
+          : []
+      )
     );
     const newById = new Map(
-      editedIds.flatMap((id, index) => id ? [[id, edited.bullets[index]] as const] : [])
+      editedIds.flatMap((id, index) =>
+        id && oldCounts.get(id) === 1 && newCounts.get(id) === 1
+          ? [[id, edited.bullets[index]] as const]
+          : []
+      )
     );
     if (beforeIds.some(
       (id, index) => id === null && editedIds[index] === null && before.bullets[index] !== edited.bullets[index]

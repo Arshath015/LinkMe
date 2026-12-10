@@ -10,7 +10,7 @@
     "start": "next start",
     "lint": "eslint",
     "pretest": "node scripts/ensure-seed.mjs",
-    "test": "tsx --conditions=react-server --test \"src/**/*.test.ts\""
+    "test": "tsx --conditions=react-server --test \"src/**/*.test.ts\" \"src/**/*.test.mts\""
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

@@ -217,3 +217,42 @@ test("hidden Knowledge Base sections cannot receive synchronized edits", async (
     await rm(scopePath, { recursive: true, force: true });
   }
 });
+
+test("restructured source bullets keep provenance without blocking unrelated supported edits", async () => {
+  const scope = randomUUID();
+  const scopePath = path.join(process.cwd(), ".data", "users", scope);
+  try {
+    const kb = createEmptyKnowledgeBase("Candidate", "candidate@example.com");
+    const entry = experience();
+    entry.bullets.push({
+      id: "bullet-2",
+      tags: [],
+      text: "Built reporting automation",
+      variants: ["Delivered reporting automation"],
+      metrics: [],
+    });
+    kb.experience.push(entry);
+    await updateKnowledgeBase(kb, "core-ai", scope);
+
+    const previous = record(randomUUID());
+    previous.resolvedResume.experience[0].bullets = [
+      "Built a focused first accomplishment.",
+      "Built a focused second accomplishment.",
+      "Built reporting automation",
+    ];
+    previous.resolvedResume.experience[0].sourceBulletIds = ["bullet-1", "bullet-1", "bullet-2"];
+    const updated = structuredClone(previous);
+    updated.resolvedResume.experience[0].bullets[1] = "Edited focused second accomplishment.";
+    updated.resolvedResume.experience[0].bullets[2] = "Delivered reporting automation";
+
+    const result = await synchronizeResumeEditsToKnowledgeBase(previous, updated, scope);
+    const saved = await getKnowledgeBase("core-ai", scope);
+
+    assert.equal(result.updated, 1);
+    assert.ok(result.skipped.some((message) => message.includes("shared across multiple output bullets")));
+    assert.equal(saved.experience[0].bullets[0].text, "Built ML systems");
+    assert.equal(saved.experience[0].bullets[1].text, "Delivered reporting automation");
+  } finally {
+    await rm(scopePath, { recursive: true, force: true });
+  }
+});
