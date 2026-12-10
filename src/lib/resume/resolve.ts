@@ -11,8 +11,9 @@ import type {
   ResolvedProject,
   ResolvedCustomSection,
 } from "@/lib/types";
-import type { KnowledgeBase, ResumeFormat, ResumeTrack } from "@/lib/knowledge-base/types";
+import type { KnowledgeBase, ProjectEntry, ResumeFormat, ResumeTrack } from "@/lib/knowledge-base/types";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
+import { normalizeResolvedResumeSkills } from "@/lib/resume/skill-normalization";
 
 export type { ResolvedResume, ResolvedExperience, ResolvedEducation, ResolvedSkillGroup, ResolvedProject } from "@/lib/types";
 
@@ -48,6 +49,19 @@ export function customSectionsForResume(kb: KnowledgeBase): ResolvedCustomSectio
         .filter((entry) => Object.values(entry).some(Boolean)),
     }))
     .filter((section) => section.entries.length > 0);
+}
+
+export function resolveProjectEntries(projectIds: string[], projects: ProjectEntry[]): ResolvedProject[] {
+  return projectIds
+    .map((id) => projects.find((project) => project.id === id))
+    .filter((project): project is ProjectEntry => Boolean(project))
+    .map((project) => ({
+      name: project.name,
+      subtitle: project.subtitle,
+      stack: project.stack.join(", "),
+      text: project.text,
+      sourceProjectId: project.id,
+    }));
 }
 
 /**
@@ -118,16 +132,7 @@ export async function resolveResume(
     sourceCategory: s.category,
   }));
 
-  const projects: ResolvedProject[] = content.selectedProjectIds
-    .map((id) => kb.projects.find((p) => p.id === id))
-    .filter((p): p is NonNullable<typeof p> => Boolean(p))
-    .map((p) => ({
-      name: p.name,
-      subtitle: p.subtitle,
-      stack: p.stack.join(", "),
-      text: p.text,
-      sourceProjectId: p.id,
-    }));
+  const projects = resolveProjectEntries(content.selectedProjectIds, kb.projects);
 
   const certifications = content.includeCertifications ? kb.certifications : [];
 
@@ -177,5 +182,5 @@ export async function resolveResume(
     }
   }
 
-  return resolved;
+  return normalizeResolvedResumeSkills(resolved);
 }

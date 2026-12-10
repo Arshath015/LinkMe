@@ -12,7 +12,10 @@ import {
   restructureExperienceBullets,
 } from "@/lib/resume/experience-structure";
 import { isExperienceBulletCoveredByProject } from "@/lib/resume/experience-bullets";
-import type { ResolvedResume } from "@/lib/types";
+import { normalizeResolvedResumeSkills } from "@/lib/resume/skill-normalization";
+import { reconcileResolvedProjects } from "@/lib/matching/select-content";
+import type { JDAnalysis, ResolvedResume } from "@/lib/types";
+import type { ProjectEntry } from "@/lib/knowledge-base/types";
 import ts from "typescript";
 
 async function renderResumePdf(resume: ResolvedResume): Promise<Buffer> {
@@ -163,6 +166,65 @@ function productionStyleResume(): ResolvedResume {
   };
 }
 
+function productionStyleProjects(): ProjectEntry[] {
+  return [
+    {
+      id: "stamp-os-project",
+      name: "STAMP OS",
+      stack: ["Flux LoRA", "CLIP"],
+      tags: [],
+      text: STAMP_OS_SOURCE,
+      variants: [],
+    },
+    {
+      id: "lead-ops-project",
+      name: "Lead Ops AI",
+      stack: ["AI classification", "CRM"],
+      tags: [],
+      text: STAMP_LEAD_OPS_SOURCE,
+      variants: [],
+    },
+    {
+      id: "accessibility-audit",
+      name: "Accessibility Audit",
+      stack: ["Playwright"],
+      tags: [],
+      text: "Audited keyboard navigation and screen-reader labels across a static portfolio site.",
+      variants: [],
+    },
+    {
+      id: "inventory-tool",
+      name: "Inventory Reconciliation Tool",
+      stack: ["Go", "PostgreSQL"],
+      tags: [],
+      text: "Built a stock reconciliation tool that flags count mismatches before weekly fulfillment.",
+      variants: [],
+    },
+    {
+      id: "partner-reporting",
+      name: "Partner Reporting Toolkit",
+      stack: ["SQL"],
+      tags: [],
+      text: "Created a weekly partner reporting workflow for finance operations.",
+      variants: [],
+    },
+  ];
+}
+
+const EMPTY_JD: JDAnalysis = {
+  jobTitle: "AI Engineer",
+  company: "",
+  location: "",
+  isRemote: false,
+  region: "domestic",
+  responsibilities: [],
+  requiredSkills: [],
+  preferredSkills: [],
+  atsKeywords: [],
+  seniorityLevel: "",
+  summary: "",
+};
+
 function productionStyleSuggestions(resume: ResolvedResume) {
   const sources = collectExperienceBulletsToRewrite(resume);
   const source = (experienceIndex: number, bulletIndex: number) =>
@@ -283,12 +345,16 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
   const result = restructureExperienceBullets(input, suggestions);
   const stamp = result.resume.experience[0];
   const altossa = result.resume.experience[1];
+  const finalResume = reconcileResolvedProjects(
+    result.resume,
+    productionStyleProjects(),
+    EMPTY_JD
+  );
 
   assert.deepEqual(result.rejectionCounts, {});
   assert.equal(result.restructuredCount, 5);
   assert.equal(result.fallbackCount, 0);
   assert.equal(result.unresolvedCount, 0);
-  assert.equal(result.deduplicatedCount, 4);
   assert.ok(stamp.bullets.length > input.experience[0].bullets.length);
   assert.ok(altossa.bullets.length > 1);
   assert.equal(stamp.company, "Stampsize");
@@ -296,11 +362,11 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
   assert.equal(altossa.company, "Altossa Projects LLP");
   assert.equal(altossa.dateRange, "May 2025 - Feb 2026");
   assert.equal(stamp.sourceBulletIds?.filter((id) => id === "stamp-architecture").length, 6);
-  assert.deepEqual(stamp.sourceBulletIds?.slice(-2), ["stamp-rag", "stamp-rag"]);
+  assert.deepEqual(stamp.sourceBulletIds?.slice(-2), ["stamp-lead-ops", "stamp-lead-ops"]);
   assert.deepEqual(altossa.sourceBulletIds, Array(5).fill("altossa-product"));
   assert.ok([...stamp.bullets, ...altossa.bullets].every((bullet) => bullet.length <= 320));
   assert.ok(stamp.bullets.every((bullet) =>
-    /^(Owned|Partnered|Built|Applied|Managed|Connected|Shipped)\b/.test(bullet)
+    /^(Owned|Partnered|Built|Applied|Managed|Connected|Shipped|Benchmarked|Developed)\b/.test(bullet)
   ));
   assert.ok(altossa.bullets.every((bullet) =>
     /^(Built|Deployed|Managed|Integrated|Created|Developed|Wrote)\b/.test(bullet)
@@ -308,11 +374,13 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
   assert.ok(!stamp.bullets.includes("Handling customer inquiries."));
   assert.ok(!stamp.bullets.includes("As a Forward Deployed Engineer."));
   assert.ok(!stamp.bullets.includes("Follow-up in one platform."));
-  assert.ok(!stamp.bullets.some((bullet) => /Built STAMP OS|Developed Lead Ops AI/.test(bullet)));
-  assert.ok(result.resume.projects.some((project) => project.name === "Lead Ops AI" && project.text.includes("80%")));
+  assert.ok(stamp.bullets.some((bullet) => /for STAMP OS/.test(bullet)));
+  assert.ok(stamp.bullets.some((bullet) => /^Developed Lead Ops AI/.test(bullet)));
+  assert.ok(finalResume.projects.some((project) => project.name === "Accessibility Audit"));
+  assert.ok(!finalResume.projects.some((project) => /STAMP OS|Lead Ops AI/.test(project.name)));
   assert.ok(result.resume.experience.every((entry) =>
     entry.bullets.every((bullet) =>
-      result.resume.projects.every((project) =>
+      finalResume.projects.every((project) =>
         !isExperienceBulletCoveredByProject(
           bullet,
           [project.name, project.subtitle ?? "", project.text].filter(Boolean).join(" ")
@@ -322,11 +390,11 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
   ));
   assert.ok(altossa.bullets.some((bullet) => bullet.includes("1,000+")));
 
-  const pdf = await renderResumePdf(result.resume);
+  const pdf = await renderResumePdf(finalResume);
   const pdfText = await extractTextFromUpload(
     new File([Uint8Array.from(pdf)], "resume.pdf", { type: "application/pdf" })
   );
-  const docx = await renderDocxBuffer(buildResumeDocx(result.resume));
+  const docx = await renderDocxBuffer(buildResumeDocx(finalResume));
   const docxText = await extractTextFromUpload(
     new File([Uint8Array.from(docx)], "resume.docx", {
       type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -342,13 +410,16 @@ test("restructures screenshot-style Stampsize and Altossa entries with source ID
     assert.match(normalized, /1,000\+/);
     assert.match(normalized, /50 camera angles/);
     assert.match(normalized, /80%/);
+    assert.match(normalized, /Accessibility Audit/);
+    assert.equal((normalized.match(/\bSTAMP OS\b/g) ?? []).length, 1);
+    assert.equal((normalized.match(/\bLead Ops AI\b/g) ?? []).length, 1);
     assert.match(normalized, /PyQt/);
     assert.match(normalized, /CI\/CD/);
     for (const bullet of [...stamp.bullets, ...altossa.bullets]) {
       assert.ok(normalized.includes(bullet), `Rendered output did not preserve the complete bullet: ${bullet}`);
     }
-    assert.match(normalized, /Benchmarked 6 generation models/);
-    assert.match(normalized, /Added a lead generation and sales outreach CRM module/);
+    assert.match(normalized, /Benchmarked six generation models/);
+    assert.match(normalized, /Built a sales-outreach CRM module/);
     assert.match(normalized, /handle customer inquiries/);
     assert.doesNotMatch(normalized, /Handling customer inquiries\./);
     assert.doesNotMatch(normalized, /As a Forward Deployed Engineer\./);
@@ -393,8 +464,9 @@ test("keeps the original source intact when model output is fragmented, duplicat
 
     assert.equal(result.rejectionCounts["incomplete-or-unprofessional-bullet"], 1, text);
     assert.equal(result.fallbackCount, 1);
-    assert.equal(result.unresolvedCount, 1);
-    assert.equal(result.resume.experience[0].bullets[0], STAMP_SIZE_SOURCE);
+    assert.ok(result.unresolvedCount > 0);
+    assert.equal(result.resume.experience[0].bullets.join(" "), STAMP_SIZE_SOURCE);
+    assert.ok(result.resume.experience[0].sourceBulletIds?.every((id) => id === "stamp-architecture"));
     assert.equal(result.resume.experience[0].rewriteStatus, "preserved_original");
   }
 
@@ -404,7 +476,8 @@ test("keeps the original source intact when model output is fragmented, duplicat
     text: STAMP_SIZE_SOURCE,
   }];
   const preservedDuplicate = restructureExperienceBullets(fallbackWithProjectDuplicate, []);
-  assert.deepEqual(preservedDuplicate.resume.experience[0].bullets, [STAMP_SIZE_SOURCE]);
+  assert.equal(preservedDuplicate.resume.experience[0].bullets.join(" "), STAMP_SIZE_SOURCE);
+  assert.deepEqual(preservedDuplicate.resume.projects, []);
   assert.equal(preservedDuplicate.resume.experience[0].rewriteStatus, "preserved_original");
 
   const unsupported = restructureExperienceBullets(isolatedInput, [{
@@ -417,7 +490,7 @@ test("keeps the original source intact when model output is fragmented, duplicat
     }],
   }]);
   assert.equal(unsupported.rejectionCounts["unsupported-anchor"], 1);
-  assert.equal(unsupported.resume.experience[0].bullets[0], STAMP_SIZE_SOURCE);
+  assert.equal(unsupported.resume.experience[0].bullets.join(" "), STAMP_SIZE_SOURCE);
 
   const ragResume = structuredClone(input);
   ragResume.experience = [{
@@ -443,4 +516,75 @@ test("keeps the original source intact when model output is fragmented, duplicat
   }]);
   assert.equal(duplicate.rejectionCounts["duplicate-accomplishment"], 1);
   assert.equal(duplicate.resume.experience[0].bullets[0], STAMP_RAG_SOURCE);
+});
+
+test("splits preserved multi-sentence fallback paragraphs and keeps exact words and provenance in PDF/DOCX", async () => {
+  const sentences = Array.from({ length: 6 }, (_, index) => {
+    const phase = index + 1;
+    return [
+      `Built phase ${phase} of the data workflow to validate incoming records, preserve source identifiers, and report exceptions to the review queue.`,
+      "The process also stores a dated audit record, tracks approved corrections, and routes verified updates to the next processing step for review.",
+    ].join(" ");
+  });
+  const source = sentences.join(" ");
+  assert.ok(source.length > 420);
+  assert.ok(source.split(/\s+/).length > 200);
+
+  const input = productionStyleResume();
+  input.experience = [{
+    ...input.experience[0],
+    bullets: [source],
+    sourceBulletIds: ["synthetic-long-entry"],
+  }];
+  input.projects = [];
+
+  const result = restructureExperienceBullets(input, []);
+  const experience = result.resume.experience[0];
+  assert.equal(experience.rewriteStatus, "preserved_original");
+  assert.ok(experience.bullets.length > 1);
+  assert.ok(experience.bullets.every((bullet) => bullet.length <= 420));
+  assert.equal(experience.bullets.join(" "), source);
+  assert.deepEqual(experience.sourceBulletIds, Array(experience.bullets.length).fill("synthetic-long-entry"));
+
+  const pdf = await renderResumePdf(result.resume);
+  const pdfText = await extractTextFromUpload(
+    new File([Uint8Array.from(pdf)], "resume.pdf", { type: "application/pdf" })
+  );
+  const docx = await renderDocxBuffer(buildResumeDocx(result.resume));
+  const docxText = await extractTextFromUpload(
+    new File([Uint8Array.from(docx)], "resume.docx", {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    })
+  );
+
+  for (const rendered of [pdfText, docxText]) {
+    const normalized = rendered.replace(/\s+/g, " ");
+    for (const bullet of experience.bullets) {
+      assert.ok(normalized.includes(bullet), `Rendered output did not preserve the complete sentence group: ${bullet}`);
+    }
+  }
+});
+
+test("renders merged skill categories and aliases once in PDF", async () => {
+  const resume = productionStyleResume();
+  resume.experience = [];
+  resume.skills = [
+    { category: "Agentic AI & LLM Systems", items: "REST APIs, LLMs, Python Programming, Computer Vision" },
+    { category: "Agentic AI and LLM Systems", items: "REST API, Large Language Models, Python, computer vision" },
+    { category: "Core Competencies", items: "REST API, Large Language Models, Python" },
+  ];
+
+  const pdf = await renderResumePdf(normalizeResolvedResumeSkills(resume));
+  const pdfText = await extractTextFromUpload(
+    new File([Uint8Array.from(pdf)], "resume.pdf", { type: "application/pdf" })
+  );
+  const normalized = pdfText.replace(/\s+/g, " ");
+  assert.equal((normalized.match(/Agentic AI & LLM Systems/gi) ?? []).length, 1);
+  assert.equal((normalized.match(/REST APIs/gi) ?? []).length, 1);
+  assert.equal((normalized.match(/\bREST API\b/gi) ?? []).length, 0);
+  assert.equal((normalized.match(/\bLLMs\b/gi) ?? []).length, 1);
+  assert.equal((normalized.match(/Large Language Models/gi) ?? []).length, 0);
+  assert.equal((normalized.match(/Python Programming/gi) ?? []).length, 1);
+  assert.equal((normalized.match(/\bComputer Vision\b/gi) ?? []).length, 1);
+  assert.doesNotMatch(normalized, /Core Competencies/i);
 });

@@ -7,6 +7,11 @@ import type { JDAnalysis, ResolvedResume, ResumeContent } from "@/lib/types";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { findKnowledgeBaseEvidence } from "@/lib/matching/evidence";
 import { verifiedCandidateKeywordAssessments } from "@/lib/matching/candidate-keyword-assessment";
+import {
+  normalizeResolvedResumeSkills,
+  skillCategoryKey,
+  skillItemKey,
+} from "@/lib/resume/skill-normalization";
 
 /**
  * "I have actually used this" - the candidate confirming a keyword the job
@@ -554,9 +559,9 @@ export function autoIncludedSkillKeywords(kb: KnowledgeBase, jd: JDAnalysis): st
 }
 
 function resumeHasSkill(resume: ResolvedResume, keyword: string): boolean {
-  const key = canonicalJdKeywordKey(keyword);
+  const key = skillItemKey(keyword);
   return resume.skills.some((skill) =>
-    skill.items.split(/,\s*/).some((item) => canonicalJdKeywordKey(item) === key)
+    skill.items.split(/[,;]\s*/).some((item) => skillItemKey(item) === key)
   );
 }
 
@@ -565,13 +570,14 @@ function resumeHasSkill(resume: ResolvedResume, keyword: string): boolean {
  * does not replace a skill-list entry; each section is checked independently.
  */
 export function topUpSkillsFromKnowledgeBase(resume: ResolvedResume, jd: JDAnalysis, kb: KnowledgeBase): ResolvedResume {
-  const next: ResolvedResume = JSON.parse(JSON.stringify(resume));
+  const next: ResolvedResume = normalizeResolvedResumeSkills(JSON.parse(JSON.stringify(resume)));
   if (kb.sectionVisibility?.skills === false) return next;
   kb = visibleKnowledgeBase(kb);
 
   const addSkill = (categoryName: string, item: string) => {
     if (resumeHasSkill(next, item)) return;
-    let line = next.skills.find((skill) => skill.category === categoryName);
+    const categoryKey = skillCategoryKey(categoryName);
+    let line = next.skills.find((skill) => skillCategoryKey(skill.category) === categoryKey);
     if (!line) {
       line = { category: categoryName, items: "" };
       next.skills.push(line);
@@ -589,7 +595,7 @@ export function topUpSkillsFromKnowledgeBase(resume: ResolvedResume, jd: JDAnaly
       addSkill(category, assessment.keyword);
     }
   }
-  return next;
+  return normalizeResolvedResumeSkills(next);
 }
 
 /** Ensures confirmed experience/project placements survive model selection. */
@@ -640,7 +646,7 @@ export function ensureClaimedPlacements(
  * experience/project, keeping the ATS term through page fitting.
  */
 export function ensureKeywordsOnResume(resume: ResolvedResume, keywords: string[], kb: KnowledgeBase): ResolvedResume {
-  const next: ResolvedResume = JSON.parse(JSON.stringify(resume));
+  const next: ResolvedResume = normalizeResolvedResumeSkills(JSON.parse(JSON.stringify(resume)));
   if (kb.sectionVisibility?.skills === false) return next;
   kb = visibleKnowledgeBase(kb);
 
@@ -648,9 +654,12 @@ export function ensureKeywordsOnResume(resume: ResolvedResume, keywords: string[
     const keyword = raw.trim();
     if (!keyword || resumeHasSkill(next, keyword)) continue;
 
-    const kbCategory = kb.skills.find((s) => s.items.some((i) => i.toLowerCase() === keyword.toLowerCase()));
+    const kbCategory = kb.skills.find((s) =>
+      s.items.some((item) => skillItemKey(item) === skillItemKey(keyword))
+    );
     const category = kbCategory?.category ?? skillCategoryForKeyword(kb, keyword);
-    let line = next.skills.find((s) => category && s.category === category);
+    const categoryKey = category ? skillCategoryKey(category) : "";
+    let line = next.skills.find((s) => categoryKey && skillCategoryKey(s.category) === categoryKey);
     if (!line && category) {
       line = { category, items: "" };
       next.skills.push(line);
@@ -662,5 +671,5 @@ export function ensureKeywordsOnResume(resume: ResolvedResume, keywords: string[
     }
     line.items = line.items.trim() ? `${line.items.trim().replace(/[,;.]+$/, "")}, ${keyword}` : keyword;
   }
-  return next;
+  return normalizeResolvedResumeSkills(next);
 }

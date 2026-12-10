@@ -1,7 +1,7 @@
 import type { ExperienceRewriteStatus, ResolvedResume } from "@/lib/types";
 import {
   areNearDuplicateExperienceBullets,
-  isExperienceBulletCoveredByProject,
+  isProjectDuplicatedByExperience,
 } from "@/lib/resume/experience-bullets";
 
 export const MAX_EXPERIENCE_BULLET_CHARS = 320;
@@ -185,6 +185,55 @@ function hasDuplicateBullets(texts: string[]): boolean {
   );
 }
 
+function preservedOriginalSentences(text: string): string[] {
+  const sentences: string[] = [];
+  let start = 0;
+  const closingPunctuation = new Set(['"', "'", ")", "]", "}", "”", "’"]);
+  const abbreviations = new Set(["dr", "e.g", "etc", "i.e", "jr", "mr", "mrs", "ms", "prof", "sr", "st", "vs"]);
+
+  for (let index = 0; index < text.length; index++) {
+    if (!".!?".includes(text[index])) continue;
+
+    let end = index + 1;
+    while (end < text.length && closingPunctuation.has(text[end])) end++;
+    let next = end;
+    while (next < text.length && /\s/.test(text[next])) next++;
+    if (next === end || next >= text.length) continue;
+
+    const previousWord = text.slice(start, index).match(/(?:^|\s)([A-Za-z]+(?:\.[A-Za-z]+)?)$/)?.[1]?.toLowerCase();
+    if (text[index] === "." && previousWord && abbreviations.has(previousWord)) continue;
+    if (text[index] === "." && /\d/.test(text[index - 1] ?? "") && /\d/.test(text[next] ?? "")) continue;
+    if (!/[\p{Lu}\p{N}"'“‘([{]/u.test(text[next])) continue;
+
+    const sentence = text.slice(start, end).trim();
+    if (sentence) sentences.push(sentence);
+    start = next;
+    index = next - 1;
+  }
+
+  const finalSentence = text.slice(start).trim();
+  if (finalSentence) sentences.push(finalSentence);
+  return sentences.length > 0 ? sentences : [text.trim()];
+}
+
+function splitPreservedOriginalBullet(text: string): string[] {
+  if (text.length <= 420) return [text];
+
+  const groups: string[] = [];
+  let current: string[] = [];
+  for (const sentence of preservedOriginalSentences(text)) {
+    const candidate = [...current, sentence].join(" ");
+    if (current.length > 0 && (current.length >= 2 || candidate.length > 420)) {
+      groups.push(current.join(" "));
+      current = [sentence];
+    } else {
+      current.push(sentence);
+    }
+  }
+  if (current.length > 0) groups.push(current.join(" "));
+  return groups;
+}
+
 export type ExperienceRewriteRejectionCode =
   | "missing-output"
   | "invalid-bullet-count"
@@ -330,7 +379,8 @@ export function restructureExperienceBullets(
           : rejectionOverrides[id] ?? "missing-output"
         : null;
       const valid = rejectionCode === null && suggestion ? suggestion.bullets : null;
-      const replacement = valid?.map((bullet) => bullet.text.trim()) ?? [sourceText];
+      const replacement = valid?.map((bullet) => bullet.text.trim()) ??
+        (source && sourceText.length > 420 ? splitPreservedOriginalBullet(sourceText) : [sourceText]);
       const preserveVerbatim = Boolean(source && !valid);
 
       if (valid) {
@@ -346,16 +396,10 @@ export function restructureExperienceBullets(
       }
 
       for (const text of replacement) {
-        const duplicateOfProject = !preserveVerbatim && resume.projects.some((project) =>
-          isExperienceBulletCoveredByProject(
-            text,
-            [project.name, project.subtitle ?? "", project.text].filter(Boolean).join(" ")
-          )
-        );
         const duplicateInRole = !preserveVerbatim && bullets.some((existing) =>
           areNearDuplicateExperienceBullets(existing, text)
         );
-        if (duplicateOfProject || duplicateInRole) {
+        if (duplicateInRole) {
           deduplicatedCount++;
           continue;
         }
@@ -383,9 +427,13 @@ export function restructureExperienceBullets(
       count + entry.bullets.filter((bullet) => bullet.trim().length > MAX_EXPERIENCE_BULLET_CHARS).length,
     0
   );
+  const experienceBullets = experience.flatMap((entry) => entry.bullets);
+  const projects = resume.projects.filter(
+    (project) => !isProjectDuplicatedByExperience(project, experienceBullets)
+  );
 
   return {
-    resume: { ...resume, experience },
+    resume: { ...resume, experience, projects },
     requestedCount: sources.length,
     restructuredCount,
     fallbackCount,

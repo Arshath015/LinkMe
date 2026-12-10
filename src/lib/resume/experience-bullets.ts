@@ -66,3 +66,35 @@ export function isExperienceBulletCoveredByProject(bullet: string, projectText: 
   const shared = [...bulletTokens].filter((word) => projectTokens.has(word)).length;
   return shared >= 3 && shared / bulletTokens.size >= 0.7;
 }
+
+export function isProjectDuplicatedByExperience(
+  project: { name: string; subtitle?: string; stack?: string | string[]; text: string },
+  experienceBullets: string[]
+): boolean {
+  const projectText = [
+    project.name,
+    project.subtitle ?? "",
+    ...(Array.isArray(project.stack) ? project.stack : [project.stack ?? ""]),
+    project.text,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const titleTokens = comparisonTokens([project.name, project.subtitle ?? ""].join(" "));
+  const projectTokens = comparisonTokens(projectText);
+
+  return experienceBullets.some((bullet) => {
+    if (isExperienceBulletCoveredByProject(bullet, projectText)) return true;
+
+    const bulletTokens = comparisonTokens(bullet);
+    if (Math.min(titleTokens.size, bulletTokens.size) < 2) return false;
+    const bulletNumbers = experienceBulletNumericDetails(bullet).map((value) => value.toLowerCase());
+    const projectNumbers = new Set(experienceBulletNumericDetails(projectText).map((value) => value.toLowerCase()));
+    if (bulletNumbers.some((number) => !projectNumbers.has(number))) return false;
+
+    const sharedTitle = [...titleTokens].filter((word) => bulletTokens.has(word)).length;
+    const sharedContent = [...projectTokens].filter((word) => bulletTokens.has(word)).length;
+    const titleOverlap = sharedTitle / titleTokens.size;
+    const contentOverlap = sharedContent / Math.min(projectTokens.size, bulletTokens.size);
+    return titleOverlap >= 0.8 && contentOverlap >= 0.7;
+  });
+}

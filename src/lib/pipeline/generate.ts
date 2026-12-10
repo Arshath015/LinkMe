@@ -1,7 +1,7 @@
 import "server-only";
 import { v4 as uuidv4 } from "uuid";
 import { analyzeJobDescription } from "@/lib/jd/analyze";
-import { selectTailoredContent } from "@/lib/matching/select-content";
+import { reconcileResolvedProjects, selectTailoredContent } from "@/lib/matching/select-content";
 import { generateCoverLetter } from "@/lib/matching/generate-cover-letter";
 import { computeAtsScore } from "@/lib/matching/ats-score";
 import { resolveResume } from "@/lib/resume/resolve";
@@ -77,8 +77,13 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const resumeContent = ensureClaimedPlacements(selectedContent, confirmedKeywords, kbNow);
   const resolvedResume = await resolveResume(resumeContent, format, track, dataScope);
   const restructuredResume = await restructureResumeExperience(resolvedResume, { deadlineAt });
-  const selected = topUpSkillsFromKnowledgeBase(
+  const distinctProjects = reconcileResolvedProjects(
     restructuredResume,
+    visibleKnowledgeBase(kbNow).projects,
+    jdAnalysis
+  );
+  const selected = topUpSkillsFromKnowledgeBase(
+    distinctProjects,
     jdAnalysis,
     kbNow
   );

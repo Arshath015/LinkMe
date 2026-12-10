@@ -7,10 +7,11 @@ import {
   preserveExperienceContent,
   preserveCoreAiSkillContent,
   preserveProjectContent,
+  reconcileResolvedProjects,
   preserveSkillContent,
 } from "@/lib/matching/select-content";
 import type { ExperienceEntry, ProjectEntry, SkillCategory } from "@/lib/knowledge-base/types";
-import type { JDAnalysis } from "@/lib/types";
+import type { JDAnalysis, ResolvedResume } from "@/lib/types";
 
 const experience: ExperienceEntry = {
   id: "experience-1",
@@ -208,6 +209,40 @@ test("keeps core AI/ML skills alongside the selected JD skills", () => {
   ]);
 });
 
+test("merges duplicate skill categories and removes aliases across Key Skills and Core Competencies", () => {
+  const categories: SkillCategory[] = [
+    {
+      category: "Agentic AI & LLM Systems",
+      domains: ["default"],
+      items: ["REST APIs", "LLMs", "Python Programming", "Computer Vision"],
+    },
+    {
+      category: "Agentic AI and LLM Systems",
+      domains: ["default"],
+      items: ["REST API", "Large Language Models", "Python", "computer vision"],
+    },
+    {
+      category: "Core Competencies",
+      domains: ["default"],
+      items: ["REST API", "Large Language Models", "Python", "Computer Vision"],
+    },
+  ];
+
+  const selected = preserveSkillContent(
+    [
+      { category: "Agentic AI and LLM Systems", items: ["REST API", "Large Language Models"] },
+      { category: "Agentic AI & LLM Systems", items: ["REST APIs", "LLMs", "Python Programming", "Computer Vision"] },
+      { category: "Core Competencies", items: ["REST API", "Python", "Computer Vision"] },
+    ],
+    categories
+  );
+
+  assert.deepEqual(selected, [{
+    category: "Agentic AI & LLM Systems",
+    items: ["REST API", "Large Language Models", "Python Programming", "Computer Vision"],
+  }]);
+});
+
 test("selects three relevant projects when the model returns fewer and caps the section at four", () => {
   const projects: ProjectEntry[] = [
     { id: "p1", name: "RAG platform", stack: ["GCP"], tags: [], text: "Built a cloud AI assistant.", variants: [] },
@@ -237,4 +272,105 @@ test("selects three relevant projects when the model returns fewer and caps the 
     "p3",
     "p4",
   ]);
+});
+
+test("removes experience duplicates from Projects and fills the section with distinct work", () => {
+  const experienceBullets = [
+    "Built the AI Catalog Agent in Python with RAG and OpenAI, automating catalog enrichment and reducing review time by 35%.",
+    "Built a RAG-based root-cause-analysis service with Azure AI Search and Azure OpenAI, reducing incident lookup time by 40%.",
+  ];
+  const projects: ProjectEntry[] = [
+    {
+      id: "catalog-agent",
+      name: "AI Catalog Agent",
+      stack: ["Python", "RAG", "OpenAI"],
+      tags: [],
+      text: "Built the AI Catalog Agent in Python with RAG and OpenAI, automating catalog enrichment and reducing review time by 35%.",
+      variants: [],
+    },
+    {
+      id: "root-cause",
+      name: "RAG-based root-cause-analysis service",
+      stack: ["Azure AI Search", "Azure OpenAI"],
+      tags: [],
+      text: "Built a RAG-based root-cause-analysis service with Azure AI Search and Azure OpenAI, reducing incident lookup time by 40%.",
+      variants: [],
+    },
+    {
+      id: "inventory-tool",
+      name: "Inventory Reconciliation Tool",
+      stack: ["Go", "PostgreSQL"],
+      tags: [],
+      text: "Built a stock reconciliation tool that flags count mismatches before weekly fulfillment.",
+      variants: [],
+    },
+    {
+      id: "accessibility-audit",
+      name: "Accessibility Audit",
+      stack: ["Playwright"],
+      tags: [],
+      text: "Audited keyboard navigation and screen-reader labels across a static portfolio site.",
+      variants: [],
+    },
+    {
+      id: "partner-reporting",
+      name: "Partner Reporting Toolkit",
+      stack: ["SQL"],
+      tags: [],
+      text: "Created a weekly partner reporting workflow for finance operations.",
+      variants: [],
+    },
+  ];
+  const jd: JDAnalysis = {
+    jobTitle: "AI Engineer",
+    company: "",
+    location: "",
+    isRemote: false,
+    region: "domestic",
+    responsibilities: [],
+    requiredSkills: [],
+    preferredSkills: [],
+    atsKeywords: [],
+    seniorityLevel: "",
+    summary: "",
+  };
+  const resume: ResolvedResume = {
+    format: "domestic",
+    domain: "ai-engineer",
+    name: "Candidate",
+    tagline: "",
+    contact: { phone: "", email: "", linkedin: "", github: "", portfolio: "" },
+    summary: "",
+    experience: [{
+      title: "AI Engineer",
+      company: "Example Corp",
+      location: "",
+      dateRange: "2023 - 2025",
+      bullets: experienceBullets,
+    }],
+    education: [],
+    skills: [],
+    projects: projects.slice(0, 2).map((project) => ({
+      name: project.name,
+      stack: project.stack.join(", "),
+      text: project.text,
+      sourceProjectId: project.id,
+    })),
+    certifications: [],
+    includePublications: false,
+    includeLeadership: false,
+  };
+
+  assert.deepEqual(
+    preserveProjectContent(["catalog-agent", "root-cause"], projects, jd, experienceBullets),
+    ["inventory-tool", "accessibility-audit", "partner-reporting"]
+  );
+  const reconciled = reconcileResolvedProjects(resume, projects, jd);
+  assert.deepEqual(
+    reconciled.projects.map((project) => project.sourceProjectId),
+    ["inventory-tool", "accessibility-audit", "partner-reporting"]
+  );
+  assert.ok(reconciled.projects.every((project) =>
+    !experienceBullets.some((bullet) => bullet.includes(project.name))
+  ));
 });

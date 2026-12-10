@@ -4,6 +4,7 @@ import { renderPdfBuffer } from "@/lib/pdf/render";
 import type { ResolvedResume } from "@/lib/types";
 import type { ProfilePhoto } from "@/lib/knowledge-base/personal";
 import { areNearDuplicateExperienceBullets } from "@/lib/resume/experience-bullets";
+import { normalizeResolvedResumeSkills } from "@/lib/resume/skill-normalization";
 
 /**
  * The two-page target is checked against the real rendered PDF. Content is
@@ -98,7 +99,7 @@ export interface FittedResume {
 }
 
 export async function fitResumeToPageLimit(input: ResolvedResume, photo?: ProfilePhoto): Promise<FittedResume> {
-  const resume = clone(input);
+  const resume = normalizeResolvedResumeSkills(clone(input));
   const adjustments: string[] = [];
   let density: Density = 0;
 

@@ -2,7 +2,7 @@ import "server-only";
 import { callGroqJSON } from "@/lib/groq/client";
 import { getKnowledgeBase } from "@/lib/knowledge-base";
 import { keywordMatches } from "@/lib/matching/ats-score";
-import type { JDAnalysis, ResumeContent } from "@/lib/types";
+import type { JDAnalysis, ResolvedProject, ResolvedResume, ResumeContent } from "@/lib/types";
 import type {
   ExperienceEntry,
   ProjectEntry,
@@ -12,10 +12,15 @@ import type {
   SkillCategory,
 } from "@/lib/knowledge-base/types";
 import type { UserDataScope } from "@/lib/store";
-import { canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
+import { uniqueJdKeywords } from "@/lib/jd/keywords";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { projectsForExperience } from "@/lib/knowledge-base/project-links";
-import { areNearDuplicateExperienceBullets } from "@/lib/resume/experience-bullets";
+import {
+  areNearDuplicateExperienceBullets,
+  isProjectDuplicatedByExperience,
+} from "@/lib/resume/experience-bullets";
+import { skillCategoryKey, skillItemKey } from "@/lib/resume/skill-normalization";
+import { resolveProjectEntries } from "@/lib/resume/resolve";
 
 const RECOMMENDED_EXPERIENCE_BULLET_MAX_CHARS = 300;
 
@@ -294,20 +299,40 @@ export function preserveSkillContent(
   selected: ResumeContent["selectedSkillCategories"],
   categories: SkillCategory[]
 ): ResumeContent["selectedSkillCategories"] {
+  const categoriesByKey = new Map<string, SkillCategory[]>();
+  for (const category of categories) {
+    const key = skillCategoryKey(category.category);
+    if (!key) continue;
+    const matching = categoriesByKey.get(key) ?? [];
+    matching.push(category);
+    categoriesByKey.set(key, matching);
+  }
+
   const seenItems = new Set<string>();
-  const preserved: ResumeContent["selectedSkillCategories"] = [];
+  const preservedByCategory = new Map<string, ResumeContent["selectedSkillCategories"][number]>();
   for (const suggestion of selected) {
-    const category = categories.find((entry) => entry.category === suggestion.category);
-    if (!category) continue;
+    const key = skillCategoryKey(suggestion.category);
+    const matchingCategories = categoriesByKey.get(key);
+    if (!matchingCategories) continue;
+
     const items = suggestion.items.filter((item) => {
-      const key = canonicalJdKeywordKey(item);
-      if (!category.items.includes(item) || seenItems.has(key)) return false;
-      seenItems.add(key);
+      const itemKey = skillItemKey(item);
+      if (!matchingCategories.some((category) => category.items.includes(item)) || seenItems.has(itemKey)) {
+        return false;
+      }
+      seenItems.add(itemKey);
       return true;
     });
-    if (items.length > 0) preserved.push({ category: category.category, items });
+    if (items.length === 0) continue;
+
+    const existing = preservedByCategory.get(key);
+    if (existing) {
+      existing.items.push(...items);
+    } else {
+      preservedByCategory.set(key, { category: matchingCategories[0].category, items });
+    }
   }
-  return preserved;
+  return [...preservedByCategory.values()];
 }
 
 export function preserveCoreAiSkillContent(
@@ -332,12 +357,18 @@ export function preserveCoreAiSkillContent(
 export function preserveProjectContent(
   selectedIds: string[],
   projects: ProjectEntry[],
-  jd: JDAnalysis
+  jd: JDAnalysis,
+  experienceBullets: string[] = []
 ): string[] {
-  const validSelected = [...new Set(selectedIds)].filter((id) => projects.some((project) => project.id === id));
+  const eligibleProjects = projects.filter(
+    (project) => !isProjectDuplicatedByExperience(project, experienceBullets)
+  );
+  const validSelected = [...new Set(selectedIds)].filter((id) =>
+    eligibleProjects.some((project) => project.id === id)
+  );
   const prioritized = validSelected.slice(0, 4);
   const terms = uniqueJdKeywords([...jd.requiredSkills, ...jd.preferredSkills, ...jd.atsKeywords]);
-  const fallback = projects
+  const fallback = eligibleProjects
     .filter((project) => !prioritized.includes(project.id))
     .map((project, index) => {
       const text = [
@@ -360,8 +391,55 @@ export function preserveProjectContent(
     })
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .map(({ project }) => project.id);
-  const minimum = Math.min(3, projects.length);
+  const minimum = Math.min(3, eligibleProjects.length);
   return [...prioritized, ...fallback].slice(0, Math.max(minimum, prioritized.length)).slice(0, 4);
+}
+
+export function reconcileResolvedProjects(
+  resume: ResolvedResume,
+  projects: ProjectEntry[],
+  jd: JDAnalysis
+): ResolvedResume {
+  const experienceBullets = resume.experience.flatMap((experience) => experience.bullets);
+  const projectIds = new Set(projects.map((project) => project.id));
+  const unlinkedProjects = resume.projects.filter(
+    (project) =>
+      (!project.sourceProjectId || !projectIds.has(project.sourceProjectId)) &&
+      !isProjectDuplicatedByExperience(project, experienceBullets)
+  );
+  const exclusionText = [
+    ...experienceBullets,
+    ...unlinkedProjects.map((project) =>
+      [project.name, project.subtitle ?? "", project.stack, project.text].join(" ")
+    ),
+  ];
+  const currentById = new Map<string, ResolvedProject>();
+  for (const project of resume.projects) {
+    if (project.sourceProjectId) currentById.set(project.sourceProjectId, project);
+  }
+  const selectedIds = preserveProjectContent(
+    resume.projects.flatMap((project) =>
+      project.sourceProjectId && projectIds.has(project.sourceProjectId) ? [project.sourceProjectId] : []
+    ),
+    projects,
+    jd,
+    exclusionText
+  );
+  const resolvedById = new Map<string, ResolvedProject>();
+  for (const project of resolveProjectEntries(selectedIds, projects)) {
+    if (project.sourceProjectId) resolvedById.set(project.sourceProjectId, project);
+  }
+  const linkedProjects = selectedIds.flatMap((id) => [
+    currentById.get(id) ?? resolvedById.get(id),
+  ]).filter((project): project is ResolvedProject => Boolean(project));
+  const distinctLinkedProjects = linkedProjects.filter(
+    (project, index) =>
+      linkedProjects.findIndex((candidate) => candidate.sourceProjectId === project.sourceProjectId) === index
+  );
+  return {
+    ...resume,
+    projects: [...unlinkedProjects, ...distinctLinkedProjects].slice(0, 4),
+  };
 }
 
 /** First non-empty string; imported resumes may have no summary or tagline at all. */
@@ -494,14 +572,32 @@ Candidate-confirmed keywords (the candidate has confirmed real experience with t
 
   const selectedExperience = preserveExperienceContent(experienceSuggestions, kb.experience, validDomain, jd);
 
-  const selectedProjectIds = preserveProjectContent(raw.selectedProjectIds, kb.projects, jd);
+  const selectedExperienceBullets = selectedExperience.flatMap((selection) => {
+    const entry = kb.experience.find((experience) => experience.id === selection.experienceId);
+    if (!entry) return [];
+    return selection.selectedBulletIds.flatMap((id) => {
+      const text = selection.customBulletText?.[id] ?? entry.bullets.find((bullet) => bullet.id === id)?.text;
+      return text ? [text] : [];
+    });
+  });
+  const selectedProjectIds = preserveProjectContent(
+    raw.selectedProjectIds,
+    kb.projects,
+    jd,
+    selectedExperienceBullets
+  );
 
   const skillSuggestions = raw.selectedSkillCategories
     .map((sc) => {
-      const cat = kb.skills.find((k) => k.category === sc.category);
-      if (!cat) return null;
-      const items = sc.items.filter((i) => cat.items.includes(i));
-      return items.length > 0 ? { category: cat.category, items } : null;
+      const categoryKey = skillCategoryKey(sc.category);
+      const matchingCategories = kb.skills.filter(
+        (category) => skillCategoryKey(category.category) === categoryKey
+      );
+      if (matchingCategories.length === 0) return null;
+      const items = sc.items.filter((item) =>
+        matchingCategories.some((category) => category.items.includes(item))
+      );
+      return items.length > 0 ? { category: matchingCategories[0].category, items } : null;
     })
     .filter((x): x is { category: string; items: string[] } => x !== null);
   const selectedSkillCategories =

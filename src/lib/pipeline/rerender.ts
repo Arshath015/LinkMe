@@ -1,6 +1,7 @@
 import "server-only";
 import { computeAtsScore } from "@/lib/matching/ats-score";
 import { topUpSkillsFromKnowledgeBase } from "@/lib/matching/claim";
+import { reconcileResolvedProjects } from "@/lib/matching/select-content";
 import { getKnowledgeBase, getProfilePhoto } from "@/lib/knowledge-base";
 import { CoverLetterDocument } from "@/lib/pdf/templates/CoverLetterDocument";
 import { renderPdfBuffer } from "@/lib/pdf/render";
@@ -19,7 +20,7 @@ import {
 import { RESUME_DOCUMENT_VERSION, type GenerationRecord, type ResolvedResume } from "@/lib/types";
 import type { ResumeTrack } from "@/lib/knowledge-base/types";
 import type { UserDataScope } from "@/lib/store";
-import { applyKnowledgeBaseVisibilityToResume } from "@/lib/knowledge-base/visibility";
+import { applyKnowledgeBaseVisibilityToResume, visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 
 export interface RerenderInput {
   id: string;
@@ -61,9 +62,14 @@ export async function rerenderGeneration(input: RerenderInput): Promise<Generati
   // holds the fitted text, so the editor shows what is actually on the page.
   const skillsWereEdited =
     JSON.stringify(visibleInputResume.skills) !== JSON.stringify(existingResume.skills);
-  const resumeToRender = skillsWereEdited
+  const skillsAdjustedResume = skillsWereEdited
     ? visibleInputResume
     : topUpSkillsFromKnowledgeBase(visibleInputResume, existing.jdAnalysis, kb);
+  const resumeToRender = reconcileResolvedProjects(
+    skillsAdjustedResume,
+    visibleKnowledgeBase(kb).projects,
+    existing.jdAnalysis
+  );
   const profilePhoto = resumeToRender.format === "gulf" ? await getProfilePhoto(dataScope) : null;
   const fitted = await fitResumeToPageLimit(resumeToRender, profilePhoto ?? undefined);
   if (fitted.pages > MAX_RESUME_PAGES) {
