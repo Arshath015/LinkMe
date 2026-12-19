@@ -5,6 +5,7 @@ import { educationMaySupportKeyword, keywordAppearsLiterally, keywordMatches } f
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
 import type { JDAnalysis, ResolvedResume, ResumeContent } from "@/lib/types";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
+import { evidenceForConfirmedSkillClaim } from "@/lib/knowledge-base/confirmed-claims";
 import { findKnowledgeBaseEvidence } from "@/lib/matching/evidence";
 import { verifiedCandidateKeywordAssessments } from "@/lib/matching/candidate-keyword-assessment";
 import {
@@ -98,6 +99,7 @@ export interface ClaimEvidence {
 export interface ClaimEvidenceMatch {
   keyword: string;
   target: ClaimTarget;
+  groupId?: string;
   note?: string;
   evidence: ClaimEvidence;
   supportingProjectIds?: string[];
@@ -147,14 +149,15 @@ export function findClaimEvidence(kb: KnowledgeBase, keyword: string, target: Cl
     if (!experience) throw new Error("That experience no longer exists in the knowledge base.");
     const evidence = experience.bullets
       .flatMap((bullet) => [bullet.text, ...bullet.variants])
-      .find(matches) ??
-      (kb.confirmedSkillClaims ?? []).find(
-        (claim) =>
-          claim.placementType === "experience" &&
-          claim.placementId === experience.id &&
-          keywordMatches(claim.keyword.toLowerCase(), keyword)
-      )?.evidence;
-    return { supported: Boolean(evidence), evidence: evidence ?? "" };
+      .find(matches);
+    const confirmedEvidence = (kb.confirmedSkillClaims ?? []).find(
+      (claim) =>
+        claim.placementType === "experience" &&
+        claim.placementId === experience.id &&
+        keywordMatches(claim.keyword.toLowerCase(), keyword)
+    );
+    const resolvedEvidence = confirmedEvidence ? evidenceForConfirmedSkillClaim(kb, confirmedEvidence) : "";
+    return { supported: Boolean(evidence || resolvedEvidence), evidence: evidence ?? resolvedEvidence };
   }
   if (target.type === "bullet") {
     const bullet = kb.experience
@@ -167,15 +170,15 @@ export function findClaimEvidence(kb: KnowledgeBase, keyword: string, target: Cl
   if (target.type === "project") {
     const project = kb.projects.find((entry) => entry.id === target.projectId);
     if (!project) throw new Error("That project no longer exists in the knowledge base.");
-    const evidence =
-      [project.text, ...project.variants, ...project.stack].find(matches) ??
-      (kb.confirmedSkillClaims ?? []).find(
+    const evidence = [project.text, ...project.variants, ...project.stack].find(matches);
+    const confirmedEvidence = (kb.confirmedSkillClaims ?? []).find(
         (claim) =>
           claim.placementType === "project" &&
           claim.placementId === project.id &&
           keywordMatches(claim.keyword.toLowerCase(), keyword)
-      )?.evidence;
-    return { supported: Boolean(evidence), evidence: evidence ?? "" };
+      );
+    const resolvedEvidence = confirmedEvidence ? evidenceForConfirmedSkillClaim(kb, confirmedEvidence) : "";
+    return { supported: Boolean(evidence || resolvedEvidence), evidence: evidence ?? resolvedEvidence };
   }
 
   const evidence = [
@@ -198,7 +201,7 @@ export function findClaimEvidence(kb: KnowledgeBase, keyword: string, target: Cl
     ...(kb.customSections ?? []).filter((section) => section.includeInResume === true).flatMap((section) =>
       section.entries.flatMap((entry) => Object.values(entry.values))
     ),
-    ...(kb.confirmedSkillClaims ?? []).map((claim) => claim.evidence),
+    ...(kb.confirmedSkillClaims ?? []).map((claim) => evidenceForConfirmedSkillClaim(kb, claim)),
   ].find(matches);
   if (evidence) return { supported: true, evidence };
 

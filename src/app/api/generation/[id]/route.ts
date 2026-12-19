@@ -4,6 +4,7 @@ import { ensureCurrentResumeFiles, rerenderGeneration } from "@/lib/pipeline/rer
 import { attachResumeSourceMap, synchronizeResumeEditsToKnowledgeBase } from "@/lib/knowledge-base/sync-resume";
 import { getKnowledgeBase, hasKnowledgeBaseTrack } from "@/lib/knowledge-base";
 import { getAuthenticatedAccount } from "@/lib/session";
+import { normalizeConfirmedKeywordPlacementGroups } from "@/lib/matching/claim-groups";
 
 export const maxDuration = 30;
 
@@ -54,6 +55,12 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
             .map((keyword: string) => keyword.trim())
             .filter((keyword: string) => keyword.length > 0 && keyword.length <= 80)
             .slice(0, 40)
+        : undefined,
+      confirmedKeywordPlacements: Array.isArray(body.confirmedKeywordPlacements)
+        ? normalizeConfirmedKeywordPlacementGroups(
+            body.confirmedKeywordPlacements,
+            Array.isArray(body.confirmedKeywords) ? body.confirmedKeywords : []
+          )
         : undefined,
       dataScope: account.dataScope,
     });

@@ -332,6 +332,37 @@ test("uses existing Knowledge Base evidence in Skills without changing experienc
     target: { type: "general" },
   });
 
+  test("applies multiple related keyword confirmations together to one experience placement", async () => {
+    const kb = createEmptyKnowledgeBase();
+    kb.experience = [{
+      id: "experience-1",
+      company: "Example Studio",
+      location: "",
+      startDate: "2022",
+      endDate: null,
+      endDateLabel: "Present",
+      titleVariants: { default: "Developer" },
+      bullets: [{
+        id: "bullet-1",
+        tags: [],
+        text: "Collected product data with Scrapy, Beautiful Soup, and Selenium.",
+        variants: [],
+        metrics: [],
+      }],
+    }];
+    const keywords = ["Scrapy", "Beautiful Soup", "Selenium"];
+    const result = await applyClaim(kb, {
+      keywords,
+      target: { type: "experience", experienceId: "experience-1" },
+      note: "Used together for structured product-data collection.",
+    });
+
+    assert.deepEqual(result.keywords, keywords);
+    assert.equal(result.where, "Example Studio");
+    assert.ok(keywords.every((keyword) => kb.experience[0].bullets[0].tags.includes(keyword)));
+    assert.deepEqual(kb.skills.flatMap((category) => category.items), keywords);
+  });
+
   assert.equal(result.where, "Skills");
 });
 

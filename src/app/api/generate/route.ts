@@ -4,6 +4,10 @@ import { resumeGenerationFailure } from "@/lib/pipeline/generation-errors";
 import { extractTextFromUpload } from "@/lib/jd/parseUpload";
 import { getKnowledgeBase, hasKnowledgeBaseTrack, hasResumeContent } from "@/lib/knowledge-base";
 import { findClaimEvidence } from "@/lib/matching/claim";
+import {
+  confirmedKeywordsFromPlacements,
+  normalizeConfirmedKeywordPlacementGroups,
+} from "@/lib/matching/claim-groups";
 import type { JDAnalysis, ResumeFormat } from "@/lib/types";
 import { isResumeTrack } from "@/lib/knowledge-base/types";
 import type { ResumeTrack } from "@/lib/knowledge-base/types";
@@ -93,9 +97,31 @@ export async function POST(req: NextRequest) {
         { status: 409 }
       );
     }
-    const confirmedKeywords = (parseJson<unknown[]>(form.get("confirmedKeywords"), Array.isArray) ?? [])
+    const submittedKeywords = (parseJson<unknown[]>(form.get("confirmedKeywords"), Array.isArray) ?? [])
       .filter((k): k is string => typeof k === "string" && k.trim().length > 0 && k.length <= 80)
       .slice(0, 40);
+    const submittedPlacements = normalizeConfirmedKeywordPlacementGroups(
+      parseJson<unknown[]>(form.get("confirmedKeywordPlacements"), Array.isArray) ?? []
+    );
+    const confirmedKeywords = confirmedKeywordsFromPlacements(submittedKeywords, submittedPlacements).slice(0, 40);
+    const confirmedKeywordPlacements = normalizeConfirmedKeywordPlacementGroups(
+      submittedPlacements,
+      confirmedKeywords
+    ).filter((group) => {
+      if (group.placementType === "skills") return true;
+      if (group.placementType === "project") {
+        return knowledgeBase.projects.some((project) => project.id === group.placementId);
+      }
+      const experience = knowledgeBase.experience.find((entry) => entry.id === group.placementId);
+      return Boolean(
+        experience &&
+          (group.supportingProjectIds ?? []).every((projectId) =>
+            knowledgeBase.projects.some(
+              (project) => project.id === projectId && project.experienceIds?.includes(experience.id)
+            )
+          )
+      );
+    });
     if (confirmedKeywords.length > 0) {
       const unsupported = await unsupportedConfirmedKeywords(confirmedKeywords, track, account.dataScope);
       if (unsupported.length > 0) {
@@ -134,6 +160,7 @@ export async function POST(req: NextRequest) {
       generateCoverLetter: wantsCoverLetter,
       jdAnalysis: jdAnalysis ?? undefined,
       confirmedKeywords,
+      confirmedKeywordPlacements,
       dataScope: account.dataScope,
       deadlineAt: Date.now() + GENERATION_DEADLINE_BUDGET_MS,
     });

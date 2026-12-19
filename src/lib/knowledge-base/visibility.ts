@@ -75,6 +75,15 @@ export function visibleKnowledgeBase(kb: KnowledgeBase): KnowledgeBase {
   const visibleExperienceIds = new Set(visibleExperience.map((entry) => entry.id));
   const visibleProjectIds = new Set(visibleProjects.map((entry) => entry.id));
 
+  const confirmedSkillClaims = (kb.confirmedSkillClaims ?? []).filter((claim) => {
+    if (claim.placementType === "skills") return visibility.skills !== false;
+    if (claim.placementType === "experience") return Boolean(claim.placementId && visibleExperienceIds.has(claim.placementId));
+    return Boolean(claim.placementId && visibleProjectIds.has(claim.placementId));
+  });
+  const referencedClaimGroupIds = new Set(
+    confirmedSkillClaims.flatMap((claim) => claim.evidenceGroupId ? [claim.evidenceGroupId] : [])
+  );
+
   return {
     ...kb,
     profile: visibility.personal === false
@@ -91,11 +100,10 @@ export function visibleKnowledgeBase(kb: KnowledgeBase): KnowledgeBase {
       publications: visibility.publications === false ? [] : kb.publicationsAndLeadership.publications,
       leadership: visibility.leadership === false ? [] : kb.publicationsAndLeadership.leadership,
     },
-    confirmedSkillClaims: (kb.confirmedSkillClaims ?? []).filter((claim) => {
-      if (claim.placementType === "skills") return visibility.skills !== false;
-      if (claim.placementType === "experience") return Boolean(claim.placementId && visibleExperienceIds.has(claim.placementId));
-      return Boolean(claim.placementId && visibleProjectIds.has(claim.placementId));
-    }),
+    confirmedSkillClaims,
+    confirmedSkillClaimGroups: (kb.confirmedSkillClaimGroups ?? []).filter((group) =>
+      referencedClaimGroupIds.has(group.id)
+    ),
   };
 }
 

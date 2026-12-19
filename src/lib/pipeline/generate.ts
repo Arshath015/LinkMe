@@ -22,7 +22,11 @@ import { buildCoverLetterDocx } from "@/lib/docx/coverLetterDocx";
 import { renderDocxBuffer } from "@/lib/docx/render";
 import { saveGeneration, saveFile } from "@/lib/store";
 import { ResumePageLimitError } from "@/lib/pipeline/generation-errors";
-import type { GenerationRecord, ResumeFormat } from "@/lib/types";
+import {
+  confirmedKeywordsFromPlacements,
+  normalizeConfirmedKeywordPlacementGroups,
+} from "@/lib/matching/claim-groups";
+import type { ConfirmedKeywordPlacementGroup, GenerationRecord, ResumeFormat } from "@/lib/types";
 import type { ResumeTrack } from "@/lib/knowledge-base/types";
 import type { UserDataScope } from "@/lib/store";
 
@@ -36,6 +40,8 @@ export interface GenerateInput {
   jdAnalysis?: JDAnalysis;
   /** JD keywords the candidate confirmed real experience with for this job. */
   confirmedKeywords?: string[];
+  /** Shared placement/context groups from the ATS keyword confirmation step. */
+  confirmedKeywordPlacements?: ConfirmedKeywordPlacementGroup[];
   dataScope?: UserDataScope;
   deadlineAt?: number;
 }
@@ -53,7 +59,13 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
   const dataScope = input.dataScope ?? "legacy";
   const deadlineAt = input.deadlineAt ?? Date.now() + GENERATION_DEADLINE_BUDGET_MS;
 
-  const confirmedKeywords = input.confirmedKeywords ?? [];
+  const confirmedKeywordPlacements = normalizeConfirmedKeywordPlacementGroups(
+    input.confirmedKeywordPlacements
+  );
+  const confirmedKeywords = confirmedKeywordsFromPlacements(
+    input.confirmedKeywords ?? [],
+    confirmedKeywordPlacements
+  );
   let jdAnalysis = input.jdAnalysis;
   if (!jdAnalysis) {
     const analysisKnowledgeBase = await getKnowledgeBase(track, dataScope);
@@ -168,6 +180,7 @@ export async function runGenerationPipeline(input: GenerateInput): Promise<Gener
     atsScore: score,
     missingKeywords,
     confirmedKeywords: [...new Set(confirmedKeywords.map((keyword) => keyword.trim()).filter(Boolean))],
+    ...(confirmedKeywordPlacements.length > 0 ? { confirmedKeywordPlacements } : {}),
   };
 
   const savedRecord = await saveGeneration(record, dataScope);

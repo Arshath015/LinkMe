@@ -40,6 +40,7 @@ import { CommonLoader } from "@/components/common-loader";
 import { WorkspaceNavigation } from "@/components/app/workspace-navigation";
 import { notifyGroqUsageUpdated } from "@/lib/groq/usage-events";
 import type {
+  ConfirmedKeywordPlacementGroup,
   GenerationRecord,
   JDAnalysis,
   JDGapAnalysis,
@@ -47,6 +48,7 @@ import type {
   ResolvedResume,
   ResumeFormat,
 } from "@/lib/types";
+import { normalizeConfirmedKeywordPlacementGroups } from "@/lib/matching/claim-groups";
 import {
   isResumeTrack,
   type KnowledgeBase,
@@ -99,6 +101,7 @@ interface PersistedBuilderState {
   analysis: Analysis | null;
   showAnalysis: boolean;
   confirmed: string[];
+  confirmedPlacements?: ConfirmedKeywordPlacementGroup[];
   pendingKeywordConfirmation: boolean;
   claimedOnResume: string[];
   changedFields: string[];
@@ -256,6 +259,7 @@ function isPersistedBuilderState(value: unknown): value is PersistedBuilderState
     (value.analysis === null || isAnalysisSnapshot(value.analysis)) &&
     typeof value.showAnalysis === "boolean" &&
     isStringArray(value.confirmed) &&
+    (value.confirmedPlacements === undefined || Array.isArray(value.confirmedPlacements)) &&
     typeof value.pendingKeywordConfirmation === "boolean" &&
     isStringArray(value.claimedOnResume) &&
     isStringArray(value.changedFields) &&
@@ -355,12 +359,21 @@ function normalizeAnalysisSnapshot(value: Analysis): Analysis {
 
 function normalizeGenerationRecord(value: GenerationRecord): GenerationRecord {
   const jdAnalysis = normalizeJdAnalysisKeywords(value.jdAnalysis);
+  const confirmedKeywords = value.confirmedKeywords
+    ? filterJdAlignmentKeywords(value.confirmedKeywords, jdAnalysis)
+    : undefined;
   return {
     ...value,
     jdAnalysis,
     missingKeywords: filterJdAlignmentKeywords(value.missingKeywords, jdAnalysis),
-    ...(value.confirmedKeywords
-      ? { confirmedKeywords: filterJdAlignmentKeywords(value.confirmedKeywords, jdAnalysis) }
+    ...(confirmedKeywords ? { confirmedKeywords } : {}),
+    ...(value.confirmedKeywordPlacements
+      ? {
+          confirmedKeywordPlacements: normalizeConfirmedKeywordPlacementGroups(
+            value.confirmedKeywordPlacements,
+            confirmedKeywords ?? []
+          ),
+        }
       : {}),
     atsScore: Math.min(100, Math.max(0, Math.round(value.atsScore))),
   };
@@ -483,6 +496,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
   const [analyzing, setAnalyzing] = useState(false);
   const [showAnalysis, setShowAnalysis] = useState(false);
   const [confirmed, setConfirmed] = useState<string[]>([]);
+  const [confirmedPlacements, setConfirmedPlacements] = useState<ConfirmedKeywordPlacementGroup[]>([]);
   const [pendingKeywordConfirmation, setPendingKeywordConfirmation] = useState(false);
   // Keywords confirmed from the ATS card of the resume currently open.
   const [claimedOnResume, setClaimedOnResume] = useState<string[]>([]);
@@ -563,6 +577,11 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
               ? filterJdAlignmentKeywords(saved.confirmed, restoredAnalysis.jdAnalysis)
               : []
           );
+          setConfirmedPlacements(
+            restoredAnalysis
+              ? normalizeConfirmedKeywordPlacementGroups(saved.confirmedPlacements, saved.confirmed)
+              : []
+          );
           setPendingKeywordConfirmation(false);
           setShowAnalysis(saved.view === "analysis" && Boolean(restoredAnalysis));
           setClaimedOnResume(saved.claimedOnResume);
@@ -592,6 +611,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
             setChangedFields(saved.dirty ? new Set(saved.changedFields) : new Set());
             setAnalysis(null);
             setConfirmed([]);
+            setConfirmedPlacements([]);
             setPendingKeywordConfirmation(false);
             setShowAnalysis(false);
             setActiveTab(
@@ -635,6 +655,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
       analysis,
       showAnalysis,
       confirmed,
+      confirmedPlacements,
       pendingKeywordConfirmation,
       claimedOnResume,
       changedFields: [...changedFields],
@@ -665,6 +686,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
     analysis,
     showAnalysis,
     confirmed,
+    confirmedPlacements,
     pendingKeywordConfirmation,
     claimedOnResume,
     changedFields,
@@ -679,6 +701,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
   const resetAnalysis = useCallback(() => {
     setAnalysis(null);
     setConfirmed([]);
+    setConfirmedPlacements([]);
     setPendingKeywordConfirmation(false);
     setShowAnalysis(false);
   }, []);
@@ -789,6 +812,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
         extractedProjects: result.extractedProjects ?? 0,
       }));
       setConfirmed([]);
+      setConfirmedPlacements([]);
       setPendingKeywordConfirmation(false);
       setShowAnalysis(true);
       if ((result.extractedProjects ?? 0) > 0) {
@@ -820,6 +844,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
       fd.set("track", track);
       fd.set("analysisTrack", analysis.track);
       fd.set("confirmedKeywords", JSON.stringify(confirmed));
+      fd.set("confirmedKeywordPlacements", JSON.stringify(confirmedPlacements));
       fd.set("format", format);
       if (additionalInfo.trim()) fd.set("additionalInfo", additionalInfo.trim());
       fd.set("generateCoverLetter", String(wantCoverLetter));
@@ -855,12 +880,16 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
 
   function onConfirmedBeforeGenerating(results: ClaimResult[]) {
     const keywords = uniqueJdKeywords(results.flatMap((result) => result.keywords));
+    const placementGroups = results.flatMap((result) => result.placementGroup ? [result.placementGroup] : []);
     setConfirmed((previous) => [
       ...previous,
       ...keywords.filter(
         (keyword) => !previous.some((item) => canonicalJdKeywordKey(item) === canonicalJdKeywordKey(keyword))
       ),
     ]);
+    setConfirmedPlacements((previous) =>
+      normalizeConfirmedKeywordPlacementGroups([...previous, ...placementGroups])
+    );
     toast.success(`${listKeywords(keywords)} saved to your Knowledge Base and will be considered for the resume.`);
   }
 
@@ -872,12 +901,24 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
    */
   function onConfirmedOnResume(results: ClaimResult[]) {
     const keywords = uniqueJdKeywords(results.flatMap((result) => result.keywords));
+    const placementGroups = results.flatMap((result) => result.placementGroup ? [result.placementGroup] : []);
     setClaimedOnResume((previous) => [
       ...previous,
       ...keywords.filter(
         (keyword) => !previous.some((item) => canonicalJdKeywordKey(item) === canonicalJdKeywordKey(keyword))
       ),
     ]);
+    setRecord((previous) =>
+      previous
+        ? {
+            ...previous,
+            confirmedKeywordPlacements: normalizeConfirmedKeywordPlacementGroups(
+              [...(previous.confirmedKeywordPlacements ?? []), ...placementGroups],
+              [...(previous.confirmedKeywords ?? []), ...keywords]
+            ),
+          }
+        : previous
+    );
     if (!resume) return;
     const next = cloneResume(resume);
     const changed = new Set(changedFields);
@@ -950,6 +991,10 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
           resolvedResume: resume,
           coverLetterParagraphs: coverParagraphs,
           confirmedKeywords: [...new Set([...(record.confirmedKeywords ?? []), ...claimedOnResume])],
+          confirmedKeywordPlacements: normalizeConfirmedKeywordPlacementGroups(
+            record.confirmedKeywordPlacements,
+            [...(record.confirmedKeywords ?? []), ...claimedOnResume]
+          ),
           syncKnowledgeBase,
         }),
       });

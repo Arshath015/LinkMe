@@ -171,9 +171,14 @@ export interface KnowledgeBase {
   importedFromResumeAt?: string;
   experienceProjectExtractionFingerprints?: Record<string, string>;
   coverLetterReference: CoverLetterReference;
+  confirmedSkillClaimGroups?: {
+    id: string;
+    evidence: string;
+  }[];
   confirmedSkillClaims?: {
     keyword: string;
-    evidence: string;
+    evidence?: string;
+    evidenceGroupId?: string;
     placementType: "experience" | "project" | "skills";
     placementId?: string;
     supportingProjectIds?: string[];

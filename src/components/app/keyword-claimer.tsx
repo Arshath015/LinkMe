@@ -26,13 +26,17 @@ import {
 import { cn } from "@/lib/utils";
 import { canonicalJdKeywordKey, uniqueJdKeywords } from "@/lib/jd/keywords";
 import {
+  normalizeConfirmedKeywordPlacementGroups,
+  toClaimGroupRequest,
+} from "@/lib/matching/claim-groups";
+import {
   hasValidClaimPlacement,
   hasValidExperienceProjectSelection,
   projectsForExperience,
 } from "@/lib/knowledge-base/project-links";
 import type { KnowledgeBase, ResumeTrack } from "@/lib/knowledge-base/types";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
-import type { KnowledgeBaseEvidence } from "@/lib/types";
+import type { ConfirmedKeywordPlacementGroup, KnowledgeBaseEvidence } from "@/lib/types";
 
 export interface ClaimResult {
   keywords: string[];
@@ -40,6 +44,7 @@ export interface ClaimResult {
   oldText?: string;
   newText?: string;
   skillCategories: Record<string, string>;
+  placementGroup?: ConfirmedKeywordPlacementGroup;
 }
 
 const GENERAL = "general";
@@ -81,6 +86,9 @@ export function KeywordClaimer({
   const [placements, setPlacements] = useState<Record<string, string>>({});
   const [projectMappings, setProjectMappings] = useState<Record<string, Record<string, string[]>>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [bulkPlacement, setBulkPlacement] = useState("");
+  const [bulkProjectMappings, setBulkProjectMappings] = useState<Record<string, string[]>>({});
+  const [bulkNote, setBulkNote] = useState("");
   const [needsContext, setNeedsContext] = useState<string[]>([]);
   const [unsupportedPlacements, setUnsupportedPlacements] = useState<Record<string, string[]>>({});
   const [configuring, setConfiguring] = useState(false);
@@ -194,11 +202,28 @@ export function KeywordClaimer({
     );
   }
 
+  function canSubmitBulkSelection(): boolean {
+    return Boolean(kb && chosen.length > 1 && bulkPlacement) && chosen.every((keyword) =>
+      hasValidClaimPlacement(
+        kb?.projects ?? [],
+        bulkPlacement,
+        bulkProjectMappings,
+        hasKnowledgeBaseEvidence(keyword)
+      )
+    );
+  }
+
   function hasRequiredContextForSelection(): boolean {
     return chosen.every(
       (keyword) =>
         !needsContextSet.has(keyword.toLowerCase()) ||
         Boolean(notes[keyword]?.trim())
+    );
+  }
+
+  function hasRequiredContextForBulkSelection(): boolean {
+    return chosen.every(
+      (keyword) => !needsContextSet.has(keyword.toLowerCase()) || Boolean(bulkNote.trim())
     );
   }
 
@@ -234,10 +259,39 @@ export function KeywordClaimer({
     });
   }
 
+  function updateBulkProjectSelection(experienceId: string, projectIds: string[]) {
+    setBulkProjectMappings((previous) => {
+      const next = { ...previous };
+      if (projectIds.length > 0) next[experienceId] = projectIds;
+      else delete next[experienceId];
+      return next;
+    });
+    setNeedsContext((previous) =>
+      previous.filter((item) => !chosen.some((keyword) => keyword.toLowerCase() === item.toLowerCase()))
+    );
+    setUnsupportedPlacements((previous) => {
+      const next = { ...previous };
+      chosen.forEach((keyword) => delete next[keyword.toLowerCase()]);
+      return next;
+    });
+  }
+
   function toggle(keyword: string) {
     if (selected.includes(keyword)) {
       const next = selected.filter((item) => item !== keyword);
       setSelected(next);
+      if (next.length === 1 && selected.length > 1 && bulkPlacement) {
+        const remainingKeyword = next[0];
+        setPlacements((previous) => ({ ...previous, [remainingKeyword]: bulkPlacement }));
+        setNotes((previous) => ({ ...previous, [remainingKeyword]: bulkNote }));
+        const experienceId = experienceIdsForPlacement(bulkPlacement)[0];
+        if (experienceId && bulkProjectMappings[experienceId]?.length) {
+          setProjectMappings((previous) => ({
+            ...previous,
+            [remainingKeyword]: { ...previous[remainingKeyword], [experienceId]: bulkProjectMappings[experienceId] },
+          }));
+        }
+      }
       setPlacements((previous) => {
         const updated = { ...previous };
         delete updated[keyword];
@@ -253,6 +307,7 @@ export function KeywordClaimer({
         delete updated[keyword];
         return updated;
       });
+      setBulkNote("");
       setNeedsContext((previous) =>
         previous.filter((item) => item.toLowerCase() !== keyword.toLowerCase())
       );
@@ -270,6 +325,20 @@ export function KeywordClaimer({
     }
     const next = [...selected, keyword];
     setSelected(next);
+    const hasSinglePlacementToCarry = selected.length === 1 && Boolean(placements[selected[0]]);
+    if (selected.length === 1 && placements[selected[0]]) {
+      const previousKeyword = selected[0];
+      setBulkPlacement(placements[previousKeyword]);
+      setBulkNote(notes[previousKeyword] ?? "");
+      const experienceId = experienceIdsForPlacement(placements[previousKeyword])[0];
+      if (experienceId && projectMappings[previousKeyword]?.[experienceId]?.length) {
+        setBulkProjectMappings((previous) => ({
+          ...previous,
+          [experienceId]: projectMappings[previousKeyword][experienceId],
+        }));
+      }
+    }
+    if (!hasSinglePlacementToCarry) setBulkNote("");
     onPendingChange?.(true);
   }
 
@@ -278,13 +347,116 @@ export function KeywordClaimer({
     setPlacements({});
     setProjectMappings({});
     setNotes({});
+    setBulkPlacement("");
+    setBulkProjectMappings({});
+    setBulkNote("");
     setNeedsContext([]);
     setUnsupportedPlacements({});
     setConfiguring(false);
     onPendingChange?.(false);
   }
 
+  async function saveBulkSelection() {
+    if (!canSubmitBulkSelection() || !hasRequiredContextForBulkSelection()) return;
+    const [kind, id] = bulkPlacement.split("|");
+    const placementGroup = normalizeConfirmedKeywordPlacementGroups(
+      [{
+        keywords: chosen,
+        placementType: kind === "e" ? "experience" : kind === "p" ? "project" : "skills",
+        ...(kind === "e" || kind === "p" ? { placementId: id } : {}),
+        ...(kind === "e" && bulkProjectMappings[id]?.length
+          ? { supportingProjectIds: bulkProjectMappings[id] }
+          : {}),
+        note: bulkNote.trim(),
+      }],
+      chosen
+    )[0];
+    if (!placementGroup) return;
+    const requestGroup = toClaimGroupRequest(placementGroup);
+    if (!requestGroup) return;
+
+    setSaving(true);
+    try {
+      const res = await fetch("/api/claim-skill", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          groups: [requestGroup],
+          track,
+        }),
+      });
+      const data = await readApi<{
+        results?: ClaimResult[];
+        needsContext?: string[];
+        unsupportedPlacements?: { keyword: string; placement: string }[];
+      }>(res);
+      const pendingKeywords = [...new Set(data.needsContext ?? [])];
+      const placementMap = new Map<string, Set<string>>();
+      for (const item of data.unsupportedPlacements ?? []) {
+        const key = item.keyword.toLowerCase();
+        const labels = placementMap.get(key) ?? new Set<string>();
+        labels.add(item.placement);
+        placementMap.set(key, labels);
+      }
+      setNeedsContext(pendingKeywords);
+      setUnsupportedPlacements(
+        Object.fromEntries([...placementMap].map(([keyword, labels]) => [keyword, [...labels]]))
+      );
+
+      const results = data.results ?? [];
+      const savedKeywords = new Set(
+        results.flatMap((result) => result.keywords).map((keyword) => keyword.toLowerCase())
+      );
+      if (results.length > 0) onClaimed(results);
+      if (pendingKeywords.length > 0) {
+        const remaining = chosen.filter((keyword) => !savedKeywords.has(keyword.toLowerCase()));
+        setSelected(remaining);
+        setPlacements((previous) =>
+          Object.fromEntries(Object.entries(previous).filter(([keyword]) => !savedKeywords.has(keyword.toLowerCase())))
+        );
+        setProjectMappings((previous) =>
+          Object.fromEntries(Object.entries(previous).filter(([keyword]) => !savedKeywords.has(keyword.toLowerCase())))
+        );
+        setNotes((previous) =>
+          Object.fromEntries(Object.entries(previous).filter(([keyword]) => !savedKeywords.has(keyword.toLowerCase())))
+        );
+        if (remaining.length === 1) {
+          const keyword = remaining[0];
+          setPlacements((previous) => ({ ...previous, [keyword]: bulkPlacement }));
+          setNotes((previous) => ({ ...previous, [keyword]: bulkNote }));
+          const experienceId = experienceIdsForPlacement(bulkPlacement)[0];
+          if (experienceId && bulkProjectMappings[experienceId]?.length) {
+            setProjectMappings((previous) => ({
+              ...previous,
+              [keyword]: { ...previous[keyword], [experienceId]: bulkProjectMappings[experienceId] },
+            }));
+          }
+        }
+        onPendingChange?.(remaining.length > 0);
+        toast.info(
+          results.length > 0
+            ? "Supported keywords were saved. Some remaining claims need a brief factual note before they can be saved; see the fields below."
+            : "No keywords were saved yet. Some claims need a brief factual note before they can be saved; see the fields below."
+        );
+        return;
+      }
+      if (results.length === 0) {
+        toast.error("No skills were saved. Please review the selected keywords and placements.");
+        return;
+      }
+      clearSelection();
+    } catch (err) {
+      toast.error(errorText(err, "Could not save those skills."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function save() {
+    if (chosen.length > 1) {
+      await saveBulkSelection();
+      return;
+    }
     if (!canSubmitSelection() || !hasRequiredContextForSelection()) return;
     const claims = chosen.flatMap((keyword) => {
       if (hasKnowledgeBaseEvidence(keyword)) {
@@ -398,6 +570,22 @@ export function KeywordClaimer({
     return <p className="text-sm text-muted-foreground">{emptyText}</p>;
   }
 
+  const selectionCandidates = unclaimed.slice(0, 25);
+  const allCandidatesSelected =
+    selectionCandidates.length > 0 &&
+    selectionCandidates.every((keyword) =>
+      chosen.some((selectedKeyword) => canonicalJdKeywordKey(selectedKeyword) === canonicalJdKeywordKey(keyword))
+    );
+  const bulkExperienceIds = experienceIdsForPlacement(bulkPlacement);
+  const bulkExperienceId = bulkExperienceIds[0];
+  const bulkLinkedProjects = bulkExperienceId && kb
+    ? projectsForExperience(kb.projects, bulkExperienceId)
+    : [];
+  const bulkSelectedProjects = bulkExperienceId ? bulkProjectMappings[bulkExperienceId] ?? [] : [];
+  const bulkExperience = bulkExperienceId
+    ? kb?.experience.find((entry) => entry.id === bulkExperienceId)
+    : undefined;
+
   return (
     <div className="flex flex-col gap-3">
       {missingUnclaimed.length > 0 && missingTitle && (
@@ -506,35 +694,193 @@ export function KeywordClaimer({
               type="button"
               className="text-xs text-muted-foreground underline"
               onClick={() => {
-                const next =
-                  chosen.length === Math.min(unclaimed.length, 25) ? [] : unclaimed.slice(0, 25);
+                const next = allCandidatesSelected ? [] : selectionCandidates;
                 setSelected(next);
                 onPendingChange?.(next.length > 0);
               }}
             >
-              {chosen.length === Math.min(unclaimed.length, 25)
+              {allCandidatesSelected
                 ? "Clear selection"
                 : unclaimed.length > 25
-                  ? "Select up to 25"
-                  : "Select all"}
+                  ? "Select up to 25 missing or weak"
+                  : "Select all missing or weak"}
             </button>
           )}
+        </div>
+      )}
+
+      {chosen.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs" aria-live="polite">
+          <span>
+            {chosen.length} keyword{chosen.length === 1 ? "" : "s"} selected: {chosen.join(", ")}
+          </span>
+          <button type="button" className="text-muted-foreground underline" onClick={clearSelection}>
+            Clear selection
+          </button>
         </div>
       )}
 
       {configuring && chosen.length > 0 && (
         <div className="flex flex-col gap-3 rounded-lg border border-border p-3">
           <p className="text-sm">
-            Review the listed Knowledge Base sources, then confirm only the keywords that accurately describe your
-            skills. Confirmed keywords with sources are added to Skills without another placement or note.
+            Review the Knowledge Base sources, then confirm only keywords that accurately describe your skills.
           </p>
+          {chosen.length > 1 && (
+            <p className="text-xs text-muted-foreground">
+              One placement and one shared note will be applied to all selected keywords.
+            </p>
+          )}
           {chosen.some((keyword) => !hasKnowledgeBaseEvidence(keyword)) && (
             <p className="text-xs text-muted-foreground">
               Context is optional when existing evidence supports the chosen placement. Select linked projects when
               available; if an experience has none, its own documented bullets can support the placement.
             </p>
           )}
-          {chosen.map((keyword) => (
+          {chosen.length > 1 && (
+            <div className="flex flex-col gap-3 rounded-md bg-muted/40 p-3">
+              <Label>Shared placement</Label>
+              <Select
+                value={bulkPlacement}
+                onValueChange={(value) => {
+                  setBulkPlacement(String(value));
+                  setBulkProjectMappings({});
+                  setNeedsContext([]);
+                  setUnsupportedPlacements({});
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue>
+                    {(value: string) =>
+                      value === GENERAL
+                        ? "Skills section"
+                        : (groups
+                            .flatMap((group) => group.options)
+                            .find((option) => option.value === value)?.label ?? "Choose a placement")
+                    }
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent
+                  alignItemWithTrigger={false}
+                  className="max-h-[min(20rem,var(--available-height))] w-[min(24rem,calc(100vw-2rem))]"
+                >
+                  <SelectGroup>
+                    <SelectItem value={GENERAL}>Skills section</SelectItem>
+                  </SelectGroup>
+                  {groups.map((group) => {
+                    const options = group.options.filter((option) => !option.value.startsWith("b|"));
+                    return options.length > 0 ? (
+                      <SelectGroup key={group.label}>
+                        <SelectLabel>{group.label}</SelectLabel>
+                        {options.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ) : null;
+                  })}
+                </SelectContent>
+              </Select>
+
+              {bulkExperienceId && kb && (
+                <div className="flex flex-col gap-2 rounded-md border border-border p-2.5">
+                  <Label className="text-xs">
+                    Supporting projects linked to {bulkExperience?.company ?? "this experience"}
+                  </Label>
+                  {bulkLinkedProjects.length > 0 ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button type="button" variant="outline" className="w-full justify-between">
+                            <span className="truncate text-left">
+                              {bulkSelectedProjects.length === 0
+                                ? "Choose project(s)"
+                                : bulkSelectedProjects.length === 1
+                                  ? bulkLinkedProjects.find((project) => project.id === bulkSelectedProjects[0])?.name
+                                  : `${bulkSelectedProjects.length} projects selected`}
+                            </span>
+                          </Button>
+                        }
+                      />
+                      <DropdownMenuContent
+                        align="start"
+                        className="w-[min(28rem,calc(100vw-2rem))] max-h-[min(20rem,var(--available-height))]"
+                      >
+                        {bulkLinkedProjects.length > 1 && (
+                          <>
+                            <DropdownMenuCheckboxItem
+                              checked={bulkSelectedProjects.length === bulkLinkedProjects.length}
+                              onCheckedChange={(checked) =>
+                                updateBulkProjectSelection(
+                                  bulkExperienceId,
+                                  checked ? bulkLinkedProjects.map((project) => project.id) : []
+                                )
+                              }
+                            >
+                              Select all projects
+                            </DropdownMenuCheckboxItem>
+                            <DropdownMenuSeparator />
+                          </>
+                        )}
+                        {bulkLinkedProjects.map((project) => (
+                          <DropdownMenuCheckboxItem
+                            key={project.id}
+                            checked={bulkSelectedProjects.includes(project.id)}
+                            onCheckedChange={(checked) => {
+                              const next = new Set(bulkSelectedProjects);
+                              if (checked) next.add(project.id);
+                              else next.delete(project.id);
+                              updateBulkProjectSelection(bulkExperienceId, [...next]);
+                            }}
+                          >
+                            <span className="flex min-w-0 flex-col">
+                              <span className="truncate">{project.name}</span>
+                              {project.subtitle && (
+                                <span className="truncate text-xs text-muted-foreground">{project.subtitle}</span>
+                              )}
+                            </span>
+                          </DropdownMenuCheckboxItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      No projects are linked here. This experience&apos;s documented bullets can still support the placement.
+                    </p>
+                  )}
+                  {bulkExperienceId &&
+                    bulkLinkedProjects.length > 0 &&
+                    !hasValidExperienceProjectSelection(kb.projects, bulkExperienceId, bulkSelectedProjects) && (
+                      <p className="text-xs text-destructive">
+                        Choose a linked project or add a brief shared context note if the experience bullets do not support
+                        all selected keywords.
+                      </p>
+                    )}
+                </div>
+              )}
+
+              {chosen.some((keyword) => needsContextSet.has(keyword.toLowerCase())) && (
+                <p role="alert" className="text-xs text-destructive">
+                  Add shared factual context for:{" "}
+                  {chosen.filter((keyword) => needsContextSet.has(keyword.toLowerCase())).join(", ")}.
+                </p>
+              )}
+              <div className="flex flex-col gap-1">
+                <Label htmlFor="shared-keyword-context" className="text-xs text-muted-foreground">
+                  Shared optional context note
+                </Label>
+                <Input
+                  id="shared-keyword-context"
+                  value={bulkNote}
+                  maxLength={300}
+                  aria-required={chosen.some((keyword) => needsContextSet.has(keyword.toLowerCase()))}
+                  placeholder="One factual note describing how these skills were used together"
+                  onChange={(event) => setBulkNote(event.target.value)}
+                />
+              </div>
+            </div>
+          )}
+          {chosen.length === 1 && chosen.map((keyword) => (
             <div key={keyword} className="flex flex-col gap-2 rounded-md bg-muted/40 p-2.5">
               <Label className="text-sm font-medium">{keyword}</Label>
               {hasKnowledgeBaseEvidence(keyword) ? (
@@ -734,11 +1080,16 @@ export function KeywordClaimer({
               onClick={save}
               disabled={
                 saving ||
-                !canSubmitSelection() ||
-                !hasRequiredContextForSelection()
+                (chosen.length > 1
+                  ? !canSubmitBulkSelection() || !hasRequiredContextForBulkSelection()
+                  : !canSubmitSelection() || !hasRequiredContextForSelection())
               }
             >
-              {saving ? "Saving..." : "Confirm and incorporate"}
+              {saving
+                ? "Saving..."
+                : chosen.length > 1
+                  ? `Confirm and incorporate selected (${chosen.length})`
+                  : "Confirm and incorporate"}
             </Button>
             <Button size="sm" variant="outline" onClick={clearSelection} disabled={saving}>
               Cancel

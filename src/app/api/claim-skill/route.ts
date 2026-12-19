@@ -1,23 +1,28 @@
 import { NextRequest, NextResponse } from "next/server";
+import { v4 as uuidv4 } from "uuid";
 import { getKnowledgeBase, hasKnowledgeBaseTrack, updateKnowledgeBase } from "@/lib/knowledge-base";
 import {
   applyClaim,
   findClaimEvidence,
   findClaimEvidenceWithProject,
   partitionClaimEvidence,
+  type ClaimEvidenceMatch,
   type ClaimResult,
   type ClaimTarget,
 } from "@/lib/matching/claim";
+import type { ConfirmedKeywordPlacementGroup } from "@/lib/types";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
 import { isResumeTrack } from "@/lib/knowledge-base/types";
 import { getAuthenticatedAccount } from "@/lib/session";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
+import { groupClaimsById } from "@/lib/matching/claim-groups";
 
 export const maxDuration = 300;
 
 interface IncomingClaim {
   keyword: string;
   target: ClaimTarget;
+  groupId: string;
   note?: string;
   supportingProjectIds?: string[];
 }
@@ -79,13 +84,57 @@ export async function POST(req: NextRequest) {
     if (!isResumeTrack(track) || !(await hasKnowledgeBaseTrack(account.dataScope, track))) {
       return NextResponse.json({ error: "Choose an available Knowledge Base type." }, { status: 400 });
     }
-    const rawClaims: unknown[] = Array.isArray(body?.claims)
-      ? body.claims
-      : (Array.isArray(body?.keywords) ? body.keywords : [body?.keyword]).map((keyword: unknown) => ({
-          keyword,
-          target: body?.target,
-          note: body?.note,
-        }));
+    const rawClaims: unknown[] = [];
+    if (Array.isArray(body?.groups)) {
+      if (body.groups.length === 0 || body.groups.length > 25) {
+        return NextResponse.json({ error: "Select no more than 25 keywords and their placements." }, { status: 400 });
+      }
+      let totalKeywords = 0;
+      for (const rawGroup of body.groups) {
+        if (!rawGroup || typeof rawGroup !== "object" || Array.isArray(rawGroup)) {
+          return NextResponse.json({ error: "Each group needs keywords and one placement." }, { status: 400 });
+        }
+        const group = rawGroup as Record<string, unknown>;
+        if (!Array.isArray(group.keywords) || group.keywords.length === 0) {
+          return NextResponse.json({ error: "Each group needs keywords and one placement." }, { status: 400 });
+        }
+        if (!group.keywords.every((keyword) => typeof keyword === "string")) {
+          return NextResponse.json({ error: "Each group needs valid keyword names." }, { status: 400 });
+        }
+        const groupId = uuidv4();
+        const keywords = [
+          ...new Map(
+            (group.keywords as string[])
+              .map((keyword) => keyword.trim())
+              .filter(Boolean)
+              .map((keyword) => [keyword.toLowerCase(), keyword] as const)
+          ).values(),
+        ];
+        if (keywords.length === 0) {
+          return NextResponse.json({ error: "Each group needs at least one valid keyword." }, { status: 400 });
+        }
+        totalKeywords += keywords.length;
+        if (totalKeywords > 25 || keywords.some((keyword) => keyword.length > 80)) {
+          return NextResponse.json({ error: "Select no more than 25 valid keywords." }, { status: 400 });
+        }
+        rawClaims.push(...keywords.map((keyword) => ({ ...group, keyword, __groupId: groupId })));
+      }
+    } else {
+      const legacyClaims = Array.isArray(body?.claims)
+        ? body.claims
+        : (Array.isArray(body?.keywords) ? body.keywords : [body?.keyword]).map((keyword: unknown) => ({
+              keyword,
+              target: body?.target,
+              note: body?.note,
+            }));
+      rawClaims.push(
+        ...legacyClaims.map((claim: unknown) =>
+          claim && typeof claim === "object"
+            ? { ...(claim as Record<string, unknown>), __groupId: uuidv4() }
+            : claim
+        )
+      );
+    }
     const claims: IncomingClaim[] = [];
 
     if (rawClaims.length === 0 || rawClaims.length > 50) {
@@ -100,6 +149,7 @@ export async function POST(req: NextRequest) {
       const target = parseTarget(item.target);
       const keyword = typeof item.keyword === "string" ? item.keyword.trim() : "";
       const note = typeof item.note === "string" ? item.note.trim().slice(0, 300) : "";
+      const groupId = typeof item.__groupId === "string" ? item.__groupId : uuidv4();
       const rawProjectIds =
         item.supportingProjectIds === undefined
           ? typeof item.supportingProjectId === "string"
@@ -128,6 +178,7 @@ export async function POST(req: NextRequest) {
       claims.push({
         keyword,
         target,
+        groupId,
         note: note || undefined,
         ...(supportingProjectIds.length > 0 ? { supportingProjectIds } : {}),
       });
@@ -166,36 +217,67 @@ export async function POST(req: NextRequest) {
     );
 
     const kb = JSON.parse(JSON.stringify(current)) as typeof current;
-    const results: ClaimResult[] = [];
-    for (const claim of partition.readyToApply) {
+    const results: (ClaimResult & { placementGroup: ConfirmedKeywordPlacementGroup })[] = [];
+    type GroupedClaim = ClaimEvidenceMatch & { groupId: string };
+    const readyClaims: GroupedClaim[] = partition.readyToApply.map((claim) => ({
+      ...claim,
+      groupId: claim.groupId ?? uuidv4(),
+    }));
+    for (const groupClaims of groupClaimsById(readyClaims)) {
+      const first = groupClaims[0];
       const result = await applyClaim(kb, {
-        keywords: [claim.keyword],
-        target: claim.target,
-        note: claim.note,
-        supportingContext: claim.supportingContext,
+        keywords: groupClaims.map((claim) => claim.keyword),
+        target: first.target,
+        note: first.note,
+        supportingContext: first.supportingContext,
       });
-      const placement = placementFor(claim.target);
-      const verifiedEvidence = claim.evidence.supported ? claim.evidence.evidence : claim.note!;
+      const placement = placementFor(first.target);
+      const placementGroup: ConfirmedKeywordPlacementGroup = {
+        keywords: result.keywords,
+        placementType: placement.placementType,
+        ...(placement.placementId ? { placementId: placement.placementId } : {}),
+        ...(first.supportingProjectIds?.length ? { supportingProjectIds: first.supportingProjectIds } : {}),
+        ...(first.note ? { note: first.note } : {}),
+      };
+      results.push({ ...result, placementGroup });
+
       kb.confirmedSkillClaims ??= [];
-      kb.confirmedSkillClaims = [
-        ...kb.confirmedSkillClaims.filter(
-          (existing) =>
-            existing.keyword.toLowerCase() !== claim.keyword.toLowerCase() ||
-            existing.placementType !== placement.placementType ||
-            existing.placementId !== placement.placementId
-        ),
-        {
-          keyword: claim.keyword,
-          evidence: verifiedEvidence,
-          ...placement,
-          ...(claim.supportingProjectIds ? { supportingProjectIds: claim.supportingProjectIds } : {}),
-          placementLabel: result.where,
-          verificationSource: claim.evidence.supported ? "knowledge-base" : "candidate-clarification",
-          verifiedAt: new Date().toISOString(),
-        },
-      ];
-      results.push(result);
+      for (const claim of groupClaims) {
+        const sharedNote = groupClaims.length > 1 && !claim.evidence.supported && Boolean(claim.note);
+        if (sharedNote) {
+          kb.confirmedSkillClaimGroups ??= [];
+          if (!kb.confirmedSkillClaimGroups.some((entry) => entry.id === claim.groupId)) {
+            kb.confirmedSkillClaimGroups.push({ id: claim.groupId, evidence: claim.note! });
+          }
+        }
+        kb.confirmedSkillClaims = [
+          ...kb.confirmedSkillClaims.filter(
+            (existing) =>
+              existing.keyword.toLowerCase() !== claim.keyword.toLowerCase() ||
+              existing.placementType !== placement.placementType ||
+              existing.placementId !== placement.placementId
+          ),
+          {
+            keyword: claim.keyword,
+            ...(sharedNote
+              ? { evidenceGroupId: claim.groupId }
+              : { evidence: claim.evidence.supported ? claim.evidence.evidence : claim.note! }),
+            ...placement,
+            ...(claim.supportingProjectIds ? { supportingProjectIds: claim.supportingProjectIds } : {}),
+            placementLabel: result.where,
+            verificationSource: claim.evidence.supported ? "knowledge-base" : "candidate-clarification",
+            verifiedAt: new Date().toISOString(),
+          },
+        ];
+      }
     }
+
+    const referencedGroups = new Set(
+      (kb.confirmedSkillClaims ?? []).flatMap((claim) => claim.evidenceGroupId ? [claim.evidenceGroupId] : [])
+    );
+    kb.confirmedSkillClaimGroups = (kb.confirmedSkillClaimGroups ?? []).filter((group) =>
+      referencedGroups.has(group.id)
+    );
 
     if (results.length > 0) await updateKnowledgeBase(kb, track, account.dataScope);
     return NextResponse.json({

@@ -217,6 +217,16 @@ export interface GenerationRecord {
   missingKeywords: string[];
   /** Keywords the candidate explicitly confirmed and placed before generation. */
   confirmedKeywords?: string[];
+  /** Shared placement/context groups used to confirm keywords before generation. */
+  confirmedKeywordPlacements?: ConfirmedKeywordPlacementGroup[];
+}
+
+export interface ConfirmedKeywordPlacementGroup {
+  keywords: string[];
+  placementType: "experience" | "project" | "skills";
+  placementId?: string;
+  supportingProjectIds?: string[];
+  note?: string;
 }
 
 export type HistorySummary = Pick<

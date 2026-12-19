@@ -21,12 +21,14 @@ import { RESUME_DOCUMENT_VERSION, type GenerationRecord, type ResolvedResume } f
 import type { ResumeTrack } from "@/lib/knowledge-base/types";
 import type { UserDataScope } from "@/lib/store";
 import { applyKnowledgeBaseVisibilityToResume, visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
+import type { ConfirmedKeywordPlacementGroup } from "@/lib/types";
 
 export interface RerenderInput {
   id: string;
   resolvedResume: ResolvedResume;
   coverLetterParagraphs: string[];
   confirmedKeywords?: string[];
+  confirmedKeywordPlacements?: ConfirmedKeywordPlacementGroup[];
   dataScope?: UserDataScope;
 }
 
@@ -97,6 +99,21 @@ export async function rerenderGeneration(input: RerenderInput): Promise<Generati
         ])
       ).values(),
     ],
+    ...(input.confirmedKeywordPlacements
+      ? {
+          confirmedKeywordPlacements: [
+            ...new Map(
+              [
+                ...(existing.confirmedKeywordPlacements ?? []),
+                ...input.confirmedKeywordPlacements,
+              ].map((group) => [
+                group.keywords.map((keyword) => keyword.toLowerCase()).sort().join("|"),
+                group,
+              ])
+            ).values(),
+          ],
+        }
+      : {}),
   };
 
   if (generationContentChanged(existing, updated)) {

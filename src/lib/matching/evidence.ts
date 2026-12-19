@@ -6,6 +6,7 @@ import {
 } from "@/lib/jd/keywords";
 import { keywordMatches } from "@/lib/matching/ats-score";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
+import { evidenceForConfirmedSkillClaim } from "@/lib/knowledge-base/confirmed-claims";
 import type { KnowledgeBase } from "@/lib/knowledge-base/types";
 import { verifiedCandidateKeywordAssessments } from "@/lib/matching/candidate-keyword-assessment";
 import type {
@@ -206,7 +207,7 @@ export function findKnowledgeBaseEvidence(kb: KnowledgeBase, keyword: string): K
   for (const claim of visible.confirmedSkillClaims ?? []) {
     const match = sourceMatches(
       keyword,
-      claim.evidence,
+      evidenceForConfirmedSkillClaim(visible, claim),
       {
         id: sourceId("candidate-confirmation", `${claim.placementType}/${claim.placementId ?? ""}/${claim.keyword}`),
         sourceType: "candidate-confirmation",
