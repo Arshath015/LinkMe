@@ -78,7 +78,7 @@ test("allows direct experience evidence when no projects are linked, but validat
   assert.equal(hasValidExperienceProjectSelection([], experience.id, []), true);
   assert.equal(
     hasValidExperienceProjectSelection([{ ...project, experienceIds: [experience.id] }], experience.id, []),
-    false
+    true
   );
   assert.equal(
     hasValidExperienceProjectSelection(
@@ -87,6 +87,14 @@ test("allows direct experience evidence when no projects are linked, but validat
       [project.id]
     ),
     true
+  );
+  assert.equal(
+    hasValidExperienceProjectSelection(
+      [{ ...project, experienceIds: [experience.id] }],
+      experience.id,
+      ["unlinked-project"]
+    ),
+    false
   );
 });
 
@@ -100,14 +108,127 @@ test("allows evidence-backed claims without placements while validating project-
 
   assert.equal(hasValidClaimPlacement(linkedProjects, undefined, {}, true), true);
   assert.equal(hasValidClaimPlacement(linkedProjects, undefined, {}, false), false);
-  assert.equal(hasValidClaimPlacement(linkedProjects, `e|${experience.id}`, {}, false), false);
+  assert.equal(hasValidClaimPlacement(linkedProjects, `e|${experience.id}`, {}, false), true);
   assert.equal(
     hasValidClaimPlacement(
       linkedProjects,
       `e|${experience.id}`,
-      { [experience.id]: [project.id] },
+      {},
       false
     ),
     true
   );
+  assert.equal(
+    hasValidClaimPlacement(
+      linkedProjects,
+      `b|${experience.id}|another-experience`,
+      {},
+      false
+    ),
+    true
+  );
+  assert.equal(
+    hasValidClaimPlacement(
+      linkedProjects,
+      `e|${experience.id}`,
+      { [experience.id]: ["unlinked-project"] },
+      false
+    ),
+    false
+  );
+});
+
+test("keeps all-experience placements valid when most experiences have no linked projects", () => {
+  const experiences = Array.from({ length: 4 }, (_, index) => ({
+    id: `experience-${index + 1}`,
+    company: `Company ${index + 1}`,
+  }));
+  const projects = [{
+    ...structuredClone(getSeedKnowledgeBase().projects[0]),
+    id: "linked-project",
+    experienceIds: ["experience-2"],
+  }];
+  const placement = `b|${experiences.map((experience) => experience.id).join("|")}`;
+
+  assert.equal(hasValidClaimPlacement(projects, placement, {}, false), true);
+  assert.equal(
+    hasValidClaimPlacement(projects, placement, { "experience-2": ["linked-project"] }, false),
+    true
+  );
+  assert.equal(
+    hasValidClaimPlacement(projects, placement, { "experience-2": ["other-project"] }, false),
+    false
+  );
+});
+
+test("migrates stable and title-based project references onto canonical project IDs", () => {
+  const kb = structuredClone(getSeedKnowledgeBase());
+  const [experience] = kb.experience;
+  assert.ok(experience);
+  const project = {
+    ...kb.projects[0],
+    id: "canonical-project-id",
+    name: "ControlNet fine-tuning for line-art",
+    experienceIds: [],
+  };
+  const legacyExperience = {
+    ...experience,
+    linkedProjects: ["ControlNet fine tuning for line art"],
+  };
+  const normalized = normalizeKnowledgeBaseEntries({
+    ...kb,
+    experience: [legacyExperience],
+    projects: [project],
+  });
+
+  assert.deepEqual(normalized.experience[0].linkedProjectIds, [project.id]);
+  assert.deepEqual(normalized.projects[0].experienceIds, [experience.id]);
+  assert.equal(normalized.projects[0].experienceReferences?.[0]?.experienceId, experience.id);
+});
+
+test("restores project links by stable company/title/date reference after an experience ID changes", () => {
+  const kb = structuredClone(getSeedKnowledgeBase());
+  const [experience] = kb.experience;
+  assert.ok(experience);
+  const [sourceProject] = kb.projects;
+  assert.ok(sourceProject);
+  const linked = normalizeKnowledgeBaseEntries({
+    ...kb,
+    experience: [{ ...experience, id: "old-experience-id" }],
+    projects: [{
+      ...sourceProject,
+      id: "stable-project-id",
+      experienceIds: ["old-experience-id"],
+    }],
+  });
+  const replacementExperience = { ...experience, id: "new-experience-id" };
+  const restored = normalizeKnowledgeBaseEntries({
+    ...linked,
+    experience: [replacementExperience],
+  });
+
+  assert.deepEqual(restored.experience[0].linkedProjectIds, ["stable-project-id"]);
+  assert.deepEqual(restored.projects[0].experienceIds, ["new-experience-id"]);
+});
+
+test("migrates stale experience IDs using explicit company metadata in legacy project subtitles", () => {
+  const kb = structuredClone(getSeedKnowledgeBase());
+  const [experience] = kb.experience;
+  assert.ok(experience);
+  const replacementExperience = { ...experience, id: "replacement-experience-id" };
+  const legacyProject = {
+    ...kb.projects[0],
+    id: "legacy-project-id",
+    subtitle: `Project delivered at ${experience.company}`,
+    experienceIds: ["expired-experience-id"],
+    experienceReferences: [],
+  };
+  const normalized = normalizeKnowledgeBaseEntries({
+    ...kb,
+    experience: [replacementExperience],
+    projects: [legacyProject],
+  });
+
+  assert.deepEqual(normalized.projects[0].experienceIds, [replacementExperience.id]);
+  assert.deepEqual(normalized.experience[0].linkedProjectIds, [legacyProject.id]);
 });

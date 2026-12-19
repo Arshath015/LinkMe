@@ -62,8 +62,18 @@ export interface ExperienceEntry {
   titleVariants: Record<string, string>;
   contextLine?: string;
   bullets: ExperienceBullet[];
+  /** Stable project IDs linked to this experience; mirrored by ProjectEntry.experienceIds. */
+  linkedProjectIds?: string[];
   category?: EntryCategory;
   sourceUrl?: string;
+}
+
+export interface ProjectExperienceReference {
+  experienceId?: string;
+  company?: string;
+  title?: string;
+  startDate?: string;
+  endDate?: string | null;
 }
 
 export interface ProjectEntry {
@@ -71,6 +81,8 @@ export interface ProjectEntry {
   name: string;
   subtitle?: string;
   experienceIds?: string[];
+  /** Stable identity hints used to restore links if an experience ID changes. */
+  experienceReferences?: ProjectExperienceReference[];
   stack: string[];
   tags: string[];
   text: string;

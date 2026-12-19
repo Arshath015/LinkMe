@@ -665,6 +665,9 @@ export function KnowledgeBaseEditor({
         nextKb.projects = nextKb.projects.map((project) => ({
           ...project,
           experienceIds: (project.experienceIds ?? []).filter((id) => id !== row.itemId),
+          experienceReferences: (project.experienceReferences ?? []).filter(
+            (reference) => reference.experienceId !== row.itemId
+          ),
         }));
       }, true);
     } else if (row.tab === "projects" && row.itemId) {
@@ -1930,6 +1933,9 @@ function ExperienceTab({
       kb.projects = kb.projects.map((project) => ({
         ...project,
         experienceIds: (project.experienceIds ?? []).filter((experienceId) => experienceId !== id),
+        experienceReferences: (project.experienceReferences ?? []).filter(
+          (reference) => reference.experienceId !== id
+        ),
       }));
     }, true);
   }
@@ -2276,7 +2282,19 @@ function ProjectsTab({
 
   function save(entry: ProjectEntry) {
     mutate((kb) => {
-      const isNew = !kb.projects.some((p) => p.id === entry.id);
+      const previous = kb.projects.find((project) => project.id === entry.id);
+      const previousExperienceIds = previous?.experienceIds ?? [];
+      const selectedExperienceIds = [...new Set(
+        (entry.experienceIds ?? []).filter((id) => kb.experience.some((experience) => experience.id === id))
+      )];
+      const removedExperienceIds = new Set(
+        previousExperienceIds.filter((id) => !selectedExperienceIds.includes(id))
+      );
+      entry.experienceIds = selectedExperienceIds;
+      entry.experienceReferences = (entry.experienceReferences ?? []).filter(
+        (reference) => !reference.experienceId || !removedExperienceIds.has(reference.experienceId)
+      );
+      const isNew = !previous;
       if (isNew) {
         const ids = new Set(kb.projects.map((p) => p.id));
         entry.id = entry.id || slugify(entry.name, ids);
@@ -2284,6 +2302,12 @@ function ProjectsTab({
       } else {
         kb.projects = kb.projects.map((p) => (p.id === entry.id ? entry : p));
       }
+      kb.experience = kb.experience.map((experience) => {
+        const linkedProjectIds = new Set(experience.linkedProjectIds ?? []);
+        if (selectedExperienceIds.includes(experience.id)) linkedProjectIds.add(entry.id);
+        else linkedProjectIds.delete(entry.id);
+        return { ...experience, linkedProjectIds: [...linkedProjectIds] };
+      });
     }, true);
     setOpen(false);
     toast.success("Saved.");
@@ -2292,6 +2316,10 @@ function ProjectsTab({
   function remove(id: string) {
     mutate((kb) => {
       kb.projects = kb.projects.filter((p) => p.id !== id);
+      kb.experience = kb.experience.map((experience) => ({
+        ...experience,
+        linkedProjectIds: (experience.linkedProjectIds ?? []).filter((projectId) => projectId !== id),
+      }));
     }, true);
   }
 

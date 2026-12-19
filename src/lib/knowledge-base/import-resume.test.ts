@@ -58,6 +58,36 @@ test("keeps an imported project linked to the experience identified by AI extrac
   assert.deepEqual(project.stack, ["TypeScript", "React"]);
 });
 
+test("does not erase saved project-experience links when a same-title extraction has no link", () => {
+  const savedProject: ProjectEntry = {
+    id: "stable-project-id",
+    name: "STAMP OS",
+    experienceIds: ["stampsize-experience"],
+    stack: ["Python"],
+    tags: ["core"],
+    text: "Built the STAMP OS orchestration system.",
+    variants: [],
+    category: "job",
+  };
+  const incompleteExtraction: ProjectEntry = {
+    id: "new-model-id",
+    name: "STAMP OS",
+    experienceIds: [],
+    stack: ["CLIP"],
+    tags: [],
+    text: "AI orchestration for fashion catalogs.",
+    variants: [],
+  };
+
+  const [merged] = mergeImportedProjects([savedProject], [incompleteExtraction]);
+
+  assert.ok(merged);
+  assert.equal(merged.id, savedProject.id);
+  assert.deepEqual(merged.experienceIds, ["stampsize-experience"]);
+  assert.equal(merged.category, "job");
+  assert.deepEqual(merged.stack, ["Python", "CLIP"]);
+});
+
 test("retries project extraction only when experience evidence changes", () => {
   const experience: ExperienceEntry = {
     id: "experience-1",

@@ -267,10 +267,14 @@ export function mergeImportedProjects(sourceProjects: ProjectEntry[], modelProje
     const model = modelProjects.find((project) => sameProjectName(project.name, source.name));
     return {
       ...source,
-      experienceIds: model?.experienceIds ?? [],
-      category: model?.category ?? "personal-project",
+      experienceIds: [...new Set([...(source.experienceIds ?? []), ...(model?.experienceIds ?? [])])],
+      experienceReferences: [
+        ...(source.experienceReferences ?? []),
+        ...(model?.experienceReferences ?? []),
+      ],
+      category: model?.category ?? source.category ?? "personal-project",
       stack: [...new Set([...source.stack, ...(model?.stack ?? [])])],
-      tags: model?.tags ?? [],
+      tags: [...new Set([...source.tags, ...(model?.tags ?? [])])],
     };
   });
 

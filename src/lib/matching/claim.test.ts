@@ -333,8 +333,32 @@ test("uses existing Knowledge Base evidence in Skills without changing experienc
   });
 
   assert.equal(result.where, "Skills");
+});
+
+test("separates evidence-backed weak terms from truly missing terms and accepts evidence-backed confirmation", async () => {
+  const kb = createEmptyKnowledgeBase();
+  kb.skills = [{
+    category: "Core Competencies",
+    domains: ["default"],
+    items: ["Statistics", "Probability fundamentals"],
+  }];
+  const review = splitJdKeywordsByEvidence(
+    ["Statistics", "C/C++", "Probability fundamentals"],
+    [],
+    ["Statistics", "Probability fundamentals"]
+  );
+
+  assert.deepEqual(review.missing, ["C/C++"]);
+  assert.deepEqual(review.evidenceReview, ["Statistics", "Probability fundamentals"]);
+  assert.equal(findClaimEvidence(kb, "Statistics", { type: "general" }).supported, true);
+  const result = await applyClaim(kb, {
+    keywords: ["Statistics"],
+    target: { type: "general" },
+  });
+  assert.deepEqual(result.keywords, ["Statistics"]);
+  assert.equal(result.where, "Skills");
   assert.deepEqual(kb.experience, []);
-  assert.deepEqual(kb.skills[0].items, ["Microsoft Azure"]);
+  assert.deepEqual(kb.skills[0].items, ["Statistics", "Probability fundamentals"]);
 });
 
 test("requires a factual note when a Skills claim has no supporting source", () => {

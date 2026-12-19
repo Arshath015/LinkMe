@@ -1201,8 +1201,6 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                 );
               })()}
               {(() => {
-                const candidateAssessments = analysis.jdAnalysis.candidateKeywordAssessments ?? [];
-                const hasCandidateAssessments = hasCompleteCandidateKeywordAssessment(analysis.jdAnalysis);
                 const review = splitJdKeywordsByEvidence(
                   [...analysis.weak, ...analysis.missing],
                   analysis.autoIncluded ?? [],
@@ -1211,24 +1209,16 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                     .map(([keyword]) => keyword)
                 );
                 const weakKeys = new Set(analysis.weak.map(canonicalJdKeywordKey));
-                const missing = hasCandidateAssessments
-                  ? candidateAssessments
-                      .filter((assessment) => assessment.status === "dont-have")
-                      .map((assessment) => assessment.keyword)
-                  : review.missing;
+                const missing = review.missing;
                 return (
                   <KeywordClaimer
                     key={analysis.track}
                     track={analysis.track}
                     missing={missing}
-                    weak={
-                      hasCandidateAssessments
-                        ? []
-                        : review.missing.filter((keyword) => weakKeys.has(canonicalJdKeywordKey(keyword)))
-                    }
-                    evidenceReview={hasCandidateAssessments ? [] : review.evidenceReview}
-                    missingTitle="Missing or weakly represented"
-                    evidenceReviewTitle="Knowledge Base evidence to review"
+                    weak={review.missing.filter((keyword) => weakKeys.has(canonicalJdKeywordKey(keyword)))}
+                    evidenceReview={review.evidenceReview}
+                    missingTitle="Missing (no Knowledge Base evidence)"
+                    evidenceReviewTitle="Supported / weakly represented in Knowledge Base"
                     evidenceByKeyword={analysis.evidenceByKeyword}
                     claimed={confirmed}
                     onClaimed={onConfirmedBeforeGenerating}

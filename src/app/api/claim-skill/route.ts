@@ -122,9 +122,6 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "Each keyword needs a valid placement." }, { status: 400 });
       }
       const supportingProjectIds = [...new Set(rawProjectIds.map((id) => id.trim()).filter(Boolean))];
-      if (target.type === "experience" && supportingProjectIds.length === 0) {
-        return NextResponse.json({ error: "Choose at least one supporting project for each experience." }, { status: 400 });
-      }
       if (supportingProjectIds.length > 0 && target.type !== "experience") {
         return NextResponse.json({ error: "Projects can only be mapped to experience placements." }, { status: 400 });
       }

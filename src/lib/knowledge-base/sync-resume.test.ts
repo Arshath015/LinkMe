@@ -8,8 +8,10 @@ import {
   attachResumeSourceMap,
   synchronizeResumeEditsToKnowledgeBase,
 } from "@/lib/knowledge-base/sync-resume";
+import { mergeImportedProjects } from "@/lib/knowledge-base/import-resume";
+import { resolveResume } from "@/lib/resume/resolve";
 import type { ExperienceEntry, ProjectEntry } from "@/lib/knowledge-base/types";
-import type { GenerationRecord } from "@/lib/types";
+import type { GenerationRecord, ResumeContent } from "@/lib/types";
 
 function record(id: string): GenerationRecord {
   return {
@@ -252,6 +254,64 @@ test("restructured source bullets keep provenance without blocking unrelated sup
     assert.ok(result.skipped.some((message) => message.includes("shared across multiple output bullets")));
     assert.equal(saved.experience[0].bullets[0].text, "Built ML systems");
     assert.equal(saved.experience[0].bullets[1].text, "Delivered reporting automation");
+  } finally {
+    await rm(scopePath, { recursive: true, force: true });
+  }
+});
+
+test("project links survive analysis enrichment, Knowledge Base reload, and resume resolution", async () => {
+  const scope = randomUUID();
+  const scopePath = path.join(process.cwd(), ".data", "users", scope);
+  try {
+    const kb = createEmptyKnowledgeBase("Candidate", "candidate@example.com");
+    const savedExperience = experience();
+    const savedProject: ProjectEntry = {
+      ...project(),
+      experienceIds: [savedExperience.id],
+    };
+    kb.experience.push(savedExperience);
+    kb.projects.push(savedProject);
+    await updateKnowledgeBase(kb, "core-ai", scope);
+
+    const loadedForAnalysis = await getKnowledgeBase("core-ai", scope);
+    assert.deepEqual(loadedForAnalysis.experience[0].linkedProjectIds, [savedProject.id]);
+
+    const extractedProject: ProjectEntry = {
+      ...savedProject,
+      id: "temporary-extraction-id",
+      experienceIds: [],
+      text: "A newer analysis description for the ranking platform.",
+    };
+    loadedForAnalysis.projects = mergeImportedProjects(loadedForAnalysis.projects, [extractedProject]);
+    await updateKnowledgeBase(loadedForAnalysis, "core-ai", scope);
+
+    const loadedForGeneration = await getKnowledgeBase("core-ai", scope);
+    assert.equal(loadedForGeneration.projects[0].id, savedProject.id);
+    assert.deepEqual(loadedForGeneration.projects[0].experienceIds, [savedExperience.id]);
+    assert.deepEqual(loadedForGeneration.experience[0].linkedProjectIds, [savedProject.id]);
+
+    const resumeContent: ResumeContent = {
+      domain: "default",
+      tagline: "",
+      summary: "",
+      selectedExperience: [{
+        experienceId: savedExperience.id,
+        title: "Engineer",
+        selectedBulletIds: ["bullet-1"],
+      }],
+      selectedProjectIds: [savedProject.id],
+      selectedSkillCategories: [],
+      includeCertifications: false,
+      includePublications: false,
+      includeLeadership: false,
+      extraBullets: [],
+    };
+    const resolved = await resolveResume(resumeContent, "domestic", "core-ai", scope);
+    assert.equal(resolved.projects[0].sourceProjectId, savedProject.id);
+    assert.deepEqual(
+      (await getKnowledgeBase("core-ai", scope)).experience[0].linkedProjectIds,
+      [savedProject.id]
+    );
   } finally {
     await rm(scopePath, { recursive: true, force: true });
   }
