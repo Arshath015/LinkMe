@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { resetUsageStateForTesting } from "@/lib/groq/usage";
 import { createEmptyKnowledgeBase } from "@/lib/knowledge-base";
 import { analyzeJobDescription, extractExplicitExperienceYears } from "@/lib/jd/analyze";
 
@@ -34,12 +35,14 @@ async function withMockedGroq(
   handler: (request: MockRequest) => unknown | Promise<unknown>,
   run: (requests: MockRequest[]) => Promise<void>
 ) {
+  resetUsageStateForTesting();
   const savedKeys = Object.fromEntries(
     Object.keys(process.env)
       .filter((name) => /^GROQ_API_KEY_\d+$/.test(name))
       .map((name) => [name, process.env[name]])
   );
   const savedPersist = process.env.GROQ_USAGE_PERSIST;
+  const savedNodeEnv = process.env.NODE_ENV;
   const savedFetch = globalThis.fetch;
   const requests: MockRequest[] = [];
 
@@ -48,6 +51,7 @@ async function withMockedGroq(
   }
   process.env.GROQ_API_KEY_1 = "analysis-test-key";
   process.env.GROQ_USAGE_PERSIST = "false";
+  Reflect.set(process.env, "NODE_ENV", "test");
   globalThis.fetch = async (_input, init) => {
     const request = JSON.parse(String(init?.body ?? "")) as MockRequest;
     requests.push(request);
@@ -87,6 +91,9 @@ async function withMockedGroq(
     Object.assign(process.env, savedKeys);
     if (savedPersist === undefined) delete process.env.GROQ_USAGE_PERSIST;
     else process.env.GROQ_USAGE_PERSIST = savedPersist;
+    if (savedNodeEnv === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
+    else Reflect.set(process.env, "NODE_ENV", savedNodeEnv);
+    resetUsageStateForTesting();
   }
 }
 

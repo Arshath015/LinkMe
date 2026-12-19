@@ -6,8 +6,9 @@ import {
   classifyGroqFailure,
   GroqRequestError,
   groqAttemptTimeout,
+  probeGroqUsage,
 } from "@/lib/groq/client";
-import { readUsage } from "@/lib/groq/usage";
+import { readUsage, resetUsageStateForTesting } from "@/lib/groq/usage";
 
 type MockRequest = {
   model: string;
@@ -23,12 +24,14 @@ async function withGroqEnvironment(
   fetcher: typeof globalThis.fetch,
   run: () => Promise<void>
 ) {
+  resetUsageStateForTesting();
   const savedKeys = Object.fromEntries(
     Object.keys(process.env)
       .filter((name) => /^GROQ_API_KEY_\d+$/.test(name))
       .map((name) => [name, process.env[name]])
   );
   const savedPersist = process.env.GROQ_USAGE_PERSIST;
+  const savedNodeEnv = process.env.NODE_ENV;
   const savedOrgBuckets = process.env.GROQ_KEY_ORG_BUCKETS;
   const savedFetch = globalThis.fetch;
   for (const name of Object.keys(process.env)) {
@@ -37,6 +40,7 @@ async function withGroqEnvironment(
   delete process.env.GROQ_KEY_ORG_BUCKETS;
   Object.assign(process.env, keyEntries);
   process.env.GROQ_USAGE_PERSIST = "false";
+  Reflect.set(process.env, "NODE_ENV", "test");
   globalThis.fetch = fetcher;
 
   try {
@@ -49,6 +53,9 @@ async function withGroqEnvironment(
     Object.assign(process.env, savedKeys);
     if (savedPersist === undefined) delete process.env.GROQ_USAGE_PERSIST;
     else process.env.GROQ_USAGE_PERSIST = savedPersist;
+    if (savedNodeEnv === undefined) Reflect.deleteProperty(process.env, "NODE_ENV");
+    else Reflect.set(process.env, "NODE_ENV", savedNodeEnv);
+    resetUsageStateForTesting();
     if (savedOrgBuckets === undefined) delete process.env.GROQ_KEY_ORG_BUCKETS;
     else process.env.GROQ_KEY_ORG_BUCKETS = savedOrgBuckets;
   }
@@ -61,8 +68,11 @@ function requestBody(init?: RequestInit): MockRequest {
 function completion(
   model: string,
   content: string,
-  finishReason = "stop"
+  finishReason = "stop",
+  headers: HeadersInit = {}
 ): Response {
+  const responseHeaders = new Headers(headers);
+  responseHeaders.set("content-type", "application/json");
   return new Response(JSON.stringify({
     id: "chatcmpl-test",
     object: "chat.completion",
@@ -72,7 +82,7 @@ function completion(
     usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 },
   }), {
     status: 200,
-    headers: { "content-type": "application/json" },
+    headers: responseHeaders,
   });
 }
 
@@ -119,6 +129,7 @@ test("records 429 headers, skips other keys for the cooled model, and falls back
             "x-ratelimit-reset-tokens": "45s",
           },
         });
+
       }
       return completion(body.model, "fallback succeeded");
     },
@@ -144,6 +155,96 @@ test("records 429 headers, skips other keys for the cooled model, and falls back
       assert.equal(stored?.remainingTokens, 0);
     }
   );
+});
+
+test("manual usage probe stores a successful one-token rate-limit snapshot", async () => {
+  const model = "test/manual-successful-probe";
+  const savedModel = process.env.GROQ_MODEL;
+  process.env.GROQ_MODEL = model;
+  let maxTokens = 0;
+
+  try {
+    await withGroqEnvironment(
+      { GROQ_API_KEY_1: "synthetic-success-probe-key" },
+      async (_input, init) => {
+        maxTokens = requestBody(init).max_tokens;
+        return completion(model, "1", "stop", {
+          "x-ratelimit-limit-requests": "1000",
+          "x-ratelimit-remaining-requests": "950",
+          "x-ratelimit-reset-requests": "14h32m10s",
+          "x-ratelimit-limit-tokens": "8000",
+          "x-ratelimit-remaining-tokens": "7900",
+          "x-ratelimit-reset-tokens": "45.2s",
+        });
+      },
+      async () => {
+        await probeGroqUsage();
+        const snapshot = (await readUsage()).get(model, 0);
+
+        assert.equal(maxTokens, 1);
+        assert.equal(snapshot?.status, "ok");
+        assert.equal(snapshot?.remainingRequests, 950);
+        assert.equal(snapshot?.remainingTokens, 7900);
+        assert.ok(snapshot?.rpdResetAt);
+        assert.ok(snapshot?.tpmResetAt);
+      }
+    );
+  } finally {
+    if (savedModel === undefined) delete process.env.GROQ_MODEL;
+    else process.env.GROQ_MODEL = savedModel;
+  }
+});
+
+test("manual usage probe makes one minimal request and records rate-limit headers without leaking credentials", async () => {
+  const model = "test/manual-usage-probe";
+  const testSecret = "synthetic-probe-key";
+  const savedModel = process.env.GROQ_MODEL;
+  process.env.GROQ_MODEL = model;
+  let attempts = 0;
+  let maxTokens = 0;
+
+  try {
+    await withGroqEnvironment(
+      { GROQ_API_KEY_1: testSecret },
+      async (_input, init) => {
+        attempts++;
+        maxTokens = requestBody(init).max_tokens;
+        return new Response(JSON.stringify({ error: { message: "Rate limit exceeded." } }), {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "30",
+            "x-ratelimit-limit-requests": "1000",
+            "x-ratelimit-remaining-requests": "0",
+            "x-ratelimit-reset-requests": "14h32m10s",
+            "x-ratelimit-limit-tokens": "8000",
+            "x-ratelimit-remaining-tokens": "0",
+            "x-ratelimit-reset-tokens": "500ms",
+          },
+        });
+      },
+      async () => {
+        await assert.rejects(probeGroqUsage(), (error: unknown) => {
+          assert.ok(error instanceof GroqRequestError);
+          assert.equal(error.message, "Could not refresh Groq usage status.");
+          assert.ok(!error.message.includes(testSecret));
+          return true;
+        });
+
+        const usage = await readUsage();
+        const snapshot = usage.get(model, 0);
+        assert.equal(attempts, 1);
+        assert.equal(maxTokens, 1);
+        assert.equal(snapshot?.status, "rate_limited");
+        assert.equal(snapshot?.rpdResetAt && Date.parse(snapshot.rpdResetAt) - snapshot.updatedAt, 52_330_000);
+        assert.equal(snapshot?.tpmResetAt && Date.parse(snapshot.tpmResetAt) - snapshot.updatedAt, 500);
+        assert.ok((usage.rateLimitedUntil(model) ?? 0) > Date.now());
+      }
+    );
+  } finally {
+    if (savedModel === undefined) delete process.env.GROQ_MODEL;
+    else process.env.GROQ_MODEL = savedModel;
+  }
 });
 
 test("tries a different configured organization bucket before switching model families", async () => {

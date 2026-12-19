@@ -35,6 +35,16 @@ export interface KeyUsage {
   /** On a 429: which limit Groq says was hit (e.g. "tokens per day (TPD)"). */
   reason?: string | null;
   updatedAt: number;
+  rpdResetAt?: string | null;
+  tpmResetAt?: string | null;
+}
+
+function persistenceDisabledForTests(): boolean {
+  return (
+    !testPersistenceAdapter &&
+    process.env.NODE_ENV === "test" &&
+    process.env.GROQ_USAGE_PERSIST === "false"
+  );
 }
 
 interface UsageFile {
@@ -52,6 +62,17 @@ const KEY_QUARANTINE_MS = 24 * 60 * 60 * 1000;
 const VERCEL_STORAGE_WARNING =
   "Persistent Groq usage storage is unavailable. Configure BLOB_READ_WRITE_TOKEN in Vercel.";
 
+export interface UsagePersistenceAdapter {
+  read(): Promise<unknown | null>;
+  write(value: unknown): Promise<void>;
+}
+
+let testPersistenceAdapter: UsagePersistenceAdapter | null = null;
+
+export function setUsagePersistenceAdapterForTesting(adapter: UsagePersistenceAdapter | null): void {
+  testPersistenceAdapter = adapter;
+}
+
 function entryKey(model: string, keyIndex: number): string {
   return `${model}#${keyIndex}`;
 }
@@ -62,6 +83,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nullableNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function validIsoTimestamp(value: unknown): value is string {
+  return typeof value === "string" && Number.isFinite(Date.parse(value));
+}
+
+function resetTimestamp(updatedAt: number, resetSeconds: number | null): string | null {
+  if (resetSeconds === null) return null;
+  const timestamp = updatedAt + resetSeconds * 1000;
+  const date = new Date(timestamp);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function normalizeKeyUsage(entry: KeyUsage): KeyUsage {
+  return {
+    ...entry,
+    rpdResetAt: validIsoTimestamp(entry.rpdResetAt)
+      ? entry.rpdResetAt
+      : resetTimestamp(entry.updatedAt, entry.resetRequestsSeconds),
+    tpmResetAt: validIsoTimestamp(entry.tpmResetAt)
+      ? entry.tpmResetAt
+      : resetTimestamp(entry.updatedAt, entry.resetTokensSeconds),
+  };
 }
 
 function validQuarantinedKeys(value: unknown): Record<string, number> {
@@ -137,6 +181,8 @@ function isKeyUsage(value: unknown): value is KeyUsage {
     nullableNumber(value.resetTokensSeconds) === value.resetTokensSeconds &&
     nullableNumber(value.retryAfterSeconds) === value.retryAfterSeconds &&
     typeof value.updatedAt === "number" &&
+    (value.rpdResetAt === undefined || value.rpdResetAt === null || typeof value.rpdResetAt === "string") &&
+    (value.tpmResetAt === undefined || value.tpmResetAt === null || typeof value.tpmResetAt === "string") &&
     (value.reason === undefined || value.reason === null || typeof value.reason === "string")
   );
 }
@@ -154,14 +200,21 @@ export function parseUsageFile(
   defaultModel: string
 ): { file: UsageFile; migrated: boolean } {
   if (isUsageFile(raw)) {
+    const entries = Object.fromEntries(
+      Object.entries(raw.entries).map(([key, entry]) => [key, normalizeKeyUsage(entry)])
+    );
+    const hasMissingResetTimes = Object.entries(raw.entries).some(
+      ([key, entry]) => entry.rpdResetAt !== entries[key]?.rpdResetAt || entry.tpmResetAt !== entries[key]?.tpmResetAt
+    );
     return {
       file: {
         ...raw,
+        entries,
         quarantinedKeys: validQuarantinedKeys(raw.quarantinedKeys),
         rateLimitedUntilByModel: validModelCooldowns(raw.rateLimitedUntilByModel),
         rateLimitedUntilByOrgModel: validOrgModelCooldowns(raw.rateLimitedUntilByOrgModel),
       },
-      migrated: false,
+      migrated: hasMissingResetTimes,
     };
   }
   if (!isRecord(raw) || "version" in raw) {
@@ -217,7 +270,7 @@ export function parseUsageFile(
     ) {
       continue;
     }
-    entries[entryKey(model, keyIndex)] = entry;
+    entries[entryKey(model, keyIndex)] = normalizeKeyUsage(entry);
   }
 
   const latest = Object.values(entries).sort((a, b) => b.updatedAt - a.updatedAt)[0];
@@ -252,12 +305,22 @@ function retryAfterSeconds(headers: Headers | undefined): number | null {
 
 /** Groq returns durations like "7.66s", "577ms", "2m59.56s", "1h2m3s" - not a timestamp. */
 function parseDurationSeconds(headers: Headers | undefined, name: string): number | null {
-  const v = headers?.get(name);
+  return parseGroqDurationSeconds(headers?.get(name));
+}
+
+export function parseGroqDurationSeconds(value: string | null | undefined): number | null {
+  const v = value?.trim();
   if (!v) return null;
-  const match = v.match(/^(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$/);
+  const match = v.match(/^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$/);
   if (!match) return null;
-  const [, h, m, s, ms] = match;
-  return (Number(h) || 0) * 3600 + (Number(m) || 0) * 60 + (Number(s) || 0) + (Number(ms) || 0) / 1000;
+  const [, d, h, m, s, ms] = match;
+  return (Number(d) || 0) * 86_400 + (Number(h) || 0) * 3600 +
+    (Number(m) || 0) * 60 + (Number(s) || 0) + (Number(ms) || 0) / 1000;
+}
+
+export function resetAtFromDuration(capturedAt: number, duration: string | null | undefined): string | null {
+  if (!Number.isFinite(capturedAt)) return null;
+  return resetTimestamp(capturedAt, parseGroqDurationSeconds(duration));
 }
 
 /** Pulls the limit type out of Groq's 429 text, e.g. "tokens per day (TPD)". */
@@ -279,19 +342,24 @@ export function usageFromHeaders(
   status: KeyUsage["status"],
   message?: string
 ): KeyUsage | null {
+  const updatedAt = Date.now();
+  const resetRequestsSeconds = parseDurationSeconds(headers, "x-ratelimit-reset-requests");
+  const resetTokensSeconds = parseDurationSeconds(headers, "x-ratelimit-reset-tokens");
   const entry: KeyUsage = {
     keyIndex,
     model,
     status,
     limitRequests: num(headers, "x-ratelimit-limit-requests"),
     remainingRequests: num(headers, "x-ratelimit-remaining-requests"),
-    resetRequestsSeconds: parseDurationSeconds(headers, "x-ratelimit-reset-requests"),
+    resetRequestsSeconds,
     limitTokens: num(headers, "x-ratelimit-limit-tokens"),
     remainingTokens: num(headers, "x-ratelimit-remaining-tokens"),
-    resetTokensSeconds: parseDurationSeconds(headers, "x-ratelimit-reset-tokens"),
+    resetTokensSeconds,
     retryAfterSeconds: retryAfterSeconds(headers),
     reason: status === "rate_limited" ? limitReason(message) : null,
-    updatedAt: Date.now(),
+    updatedAt,
+    rpdResetAt: resetTimestamp(updatedAt, resetRequestsSeconds),
+    tpmResetAt: resetTimestamp(updatedAt, resetTokensSeconds),
   };
   const hasData = entry.limitRequests !== null || entry.limitTokens !== null || entry.retryAfterSeconds !== null;
   if (!hasData && status === "ok") return null;
@@ -356,6 +424,7 @@ const quarantinedHere = new Map<string, number>();
 const rateLimitedModelsHere = new Map<string, number>();
 const rateLimitedOrgModelsHere = new Map<string, number>();
 let lastModelHere: string | null = null;
+let writePersistenceWarningHere: string | null = null;
 
 function mergeSeenHere(file: UsageFile): UsageFile {
   for (const [key, mine] of seenHere) {
@@ -424,11 +493,18 @@ function mergeUsageFiles(current: UsageFile, incoming: UsageFile): UsageFile {
 }
 
 async function readFile(): Promise<{ file: UsageFile; migrated: boolean }> {
+  if (testPersistenceAdapter) {
+    return parseUsageFile(await testPersistenceAdapter.read(), env.groqModel);
+  }
   if (process.env.VERCEL && !env.blobToken) throw new Error(VERCEL_STORAGE_WARNING);
   return parseUsageFile(await readJson<unknown>(USAGE_KEY), env.groqModel);
 }
 
 async function writeUsageFile(file: UsageFile): Promise<void> {
+  if (testPersistenceAdapter) {
+    await testPersistenceAdapter.write(file);
+    return;
+  }
   if (!env.blobToken) {
     await writeJson(USAGE_KEY, file);
     return;
@@ -466,6 +542,16 @@ async function writeUsageFile(file: UsageFile): Promise<void> {
 
 let writeQueue: Promise<void> = Promise.resolve();
 
+export function resetUsageStateForTesting(): void {
+  seenHere.clear();
+  quarantinedHere.clear();
+  rateLimitedModelsHere.clear();
+  rateLimitedOrgModelsHere.clear();
+  lastModelHere = null;
+  writePersistenceWarningHere = null;
+  writeQueue = Promise.resolve();
+}
+
 function persistUsageFile(file: UsageFile): Promise<void> {
   const write = writeQueue.then(() => writeUsageFile(file));
   writeQueue = write.catch(() => undefined);
@@ -481,17 +567,23 @@ export async function readUsage(): Promise<UsageSnapshot> {
     rateLimitedUntilByModel: {},
     rateLimitedUntilByOrgModel: {},
   };
-  let persistenceWarning = process.env.VERCEL && !env.blobToken ? VERCEL_STORAGE_WARNING : null;
-  if (process.env.GROQ_USAGE_PERSIST === "false") persistenceWarning = "Usage history is not saved on this deployment.";
-  if (!persistenceWarning) {
+  const persistenceDisabled = persistenceDisabledForTests();
+  let persistenceWarning = persistenceDisabled
+    ? null
+    : process.env.VERCEL && !env.blobToken
+      ? VERCEL_STORAGE_WARNING
+    : writePersistenceWarningHere;
+  if (!persistenceWarning && !persistenceDisabled) {
     try {
       const read = await readFile();
       file = read.file;
       if (read.migrated) {
         try {
           await persistUsageFile(mergeSeenHere(file));
+          writePersistenceWarningHere = null;
         } catch {
-          persistenceWarning = "Legacy Groq usage was loaded but could not be saved in the new format.";
+          writePersistenceWarningHere = "Legacy Groq usage was loaded but could not be saved in the new format.";
+          persistenceWarning = writePersistenceWarningHere;
           console.error("[groq] Could not persist the migrated usage snapshot.");
         }
       }
@@ -559,15 +651,18 @@ export async function recordUsage(
     );
   }
   // Saves storage operations on hosts with a small monthly quota.
-  if (process.env.GROQ_USAGE_PERSIST === "false") return;
+  if (persistenceDisabledForTests()) return;
   if (process.env.VERCEL && !env.blobToken) {
+    writePersistenceWarningHere = VERCEL_STORAGE_WARNING;
     console.error(`[groq] Usage was not persisted. ${VERCEL_STORAGE_WARNING}`);
     return;
   }
   try {
     const { file } = await readFile();
     await persistUsageFile(mergeSeenHere(file));
+    writePersistenceWarningHere = null;
   } catch {
+    writePersistenceWarningHere = "Could not persist the latest Groq usage snapshot.";
     console.error("[groq] Could not persist the latest usage snapshot.");
   }
 }

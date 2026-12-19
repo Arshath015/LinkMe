@@ -638,6 +638,82 @@ export async function callGroq(options: GroqCallOptions): Promise<string> {
 }
 
 /**
+ * Makes one minimal completion request to refresh the latest provider headers.
+ * Unlike normal requests, this deliberately does not retry other keys/models.
+ */
+export async function probeGroqUsage(): Promise<void> {
+  const keyEntries = env.groqApiKeyEntries;
+  const usage = await readUsage();
+  const keyIndices = availableGroqKeyIndices(keyEntries, usage.quarantinedKeys);
+  if (keyEntries.length === 0 || keyIndices.length === 0) {
+    throw new GroqRequestError("No healthy Groq API keys are available for a usage refresh.", [], "auth");
+  }
+
+  const model = usage.lastModel ?? env.groqModel;
+  const now = Date.now();
+  const keyIndex = orderKeys(keyIndices, model, (candidateModel, candidateIndex) =>
+    usage.get(candidateModel, candidateIndex)
+  ).find((candidateIndex) => {
+    const snapshot = availability(usage.get(model, candidateIndex), now);
+    const cooldownUntil = usage.rateLimitedUntil(model, keyEntries[candidateIndex].orgBucket) ?? 0;
+    return (
+      cooldownUntil <= now &&
+      (snapshot.blockedUntil === null || snapshot.blockedUntil <= now) &&
+      (snapshot.requests === null || snapshot.requests >= 1) &&
+      (snapshot.tokens === null || snapshot.tokens >= 1)
+    );
+  });
+  if (keyIndex === undefined) {
+    throw new GroqAllKeysExhaustedError("Groq quota is cooling down. Try refreshing later.", []);
+  }
+
+  const keyName = keyEntries[keyIndex].name;
+  const orgBucket = keyEntries[keyIndex].orgBucket;
+  const updates = new Map<string, KeyUsage>();
+  const quarantinedKeyNames = new Set<string>();
+  const rateLimitedUntilByOrgModel: Record<string, number> = {};
+  let answeredBy: string | null = null;
+  try {
+    const client = new Groq({ apiKey: keyEntries[keyIndex].value, maxRetries: 0, timeout: 10_000 });
+    const { response } = await client.chat.completions.create({
+      model,
+      max_tokens: 1,
+      temperature: 0,
+      messages: [{ role: "user", content: "Reply with 1." }],
+    }).withResponse();
+    const snapshot = usageFromHeaders(keyIndex, model, response.headers, "ok");
+    if (!snapshot) {
+      throw new GroqRequestError("Groq did not return rate-limit headers.", [], "provider_error");
+    }
+    updates.set(`${model}#${keyIndex}`, snapshot);
+    answeredBy = model;
+  } catch (err) {
+    const failure = describeFailure(err, model, keyIndex, keyName);
+    const headers = (err as { headers?: Headers })?.headers;
+    if (failure.kind === "rate_limited") {
+      const snapshot = usageFromHeaders(keyIndex, model, headers, "rate_limited", failure.message);
+      if (snapshot) updates.set(`${model}#${keyIndex}`, snapshot);
+      failure.rateLimitHeaders = rateLimitHeaders(snapshot);
+      const waitSeconds = snapshot?.retryAfterSeconds ??
+        Math.max(snapshot?.resetRequestsSeconds ?? 0, snapshot?.resetTokensSeconds ?? 0, 10);
+      const cooldownKey = orgModelCooldownKey(orgBucket, model);
+      rateLimitedUntilByOrgModel[cooldownKey] = Date.now() + waitSeconds * 1000;
+    } else if (failure.kind === "auth" || failure.kind === "organization_restricted") {
+      quarantinedKeyNames.add(keyName);
+    }
+    throw new GroqRequestError("Could not refresh Groq usage status.", [failure], failure.kind);
+  } finally {
+    await recordUsage(
+      [...updates.values()],
+      answeredBy,
+      [...quarantinedKeyNames],
+      {},
+      rateLimitedUntilByOrgModel
+    );
+  }
+}
+
+/**
  * Models occasionally emit typographic Unicode punctuation (non-breaking
  * hyphens, em/en dashes, curly quotes, non-breaking spaces). Carlito doesn't
  * render a couple of those glyphs with any advance width, which silently

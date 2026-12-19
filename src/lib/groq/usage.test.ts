@@ -1,6 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { availability, latestUsageForModel, parseUsageFile } from "@/lib/groq/usage";
+import {
+  availability,
+  latestUsageForModel,
+  parseGroqDurationSeconds,
+  parseUsageFile,
+  recordUsage,
+  readUsage,
+  resetUsageStateForTesting,
+  resetAtFromDuration,
+  setUsagePersistenceAdapterForTesting,
+} from "@/lib/groq/usage";
+
+test("parses Groq reset durations into exact ISO refresh timestamps", () => {
+  const capturedAt = Date.UTC(2026, 0, 1, 0, 0, 0);
+
+  assert.equal(parseGroqDurationSeconds("14h32m10s"), 52_330);
+  assert.equal(parseGroqDurationSeconds("45.2s"), 45.2);
+  assert.equal(parseGroqDurationSeconds("500ms"), 0.5);
+  assert.equal(parseGroqDurationSeconds("invalid"), null);
+  assert.equal(
+    resetAtFromDuration(capturedAt, "14h32m10s"),
+    new Date(capturedAt + 52_330_000).toISOString()
+  );
+  assert.equal(
+    resetAtFromDuration(capturedAt, "45.2s"),
+    new Date(capturedAt + 45_200).toISOString()
+  );
+  assert.equal(
+    resetAtFromDuration(capturedAt, "500ms"),
+    new Date(capturedAt + 500).toISOString()
+  );
+});
 
 test("migrates valid entries from the legacy per-key usage snapshot", () => {
   const updatedAt = 1_794_475_109_891;
@@ -43,8 +74,56 @@ test("migrates valid entries from the legacy per-key usage snapshot", () => {
     retryAfterSeconds: null,
     reason: null,
     updatedAt,
+    rpdResetAt: new Date(updatedAt + 86_400).toISOString(),
+    tpmResetAt: new Date(updatedAt + 13_560).toISOString(),
   });
   assert.equal(Object.keys(parsed.file.entries).length, 1);
+});
+
+test("reloads persisted quota after a simulated cold start without losing its measured usage", async () => {
+  const model = "test/persisted-usage";
+  const updatedAt = Date.UTC(2026, 0, 1, 0, 0, 0);
+  let persisted: unknown = null;
+  resetUsageStateForTesting();
+  setUsagePersistenceAdapterForTesting({
+    async read() {
+      return persisted === null ? null : JSON.parse(JSON.stringify(persisted));
+    },
+    async write(value) {
+      persisted = JSON.parse(JSON.stringify(value));
+    },
+  });
+
+  try {
+    await recordUsage([{
+      keyIndex: 0,
+      model,
+      status: "ok",
+      limitRequests: 1000,
+      remainingRequests: 0,
+      resetRequestsSeconds: 86_400,
+      limitTokens: 8000,
+      remainingTokens: 0,
+      resetTokensSeconds: 60,
+      retryAfterSeconds: null,
+      reason: null,
+      updatedAt,
+      rpdResetAt: resetAtFromDuration(updatedAt, "24h"),
+      tpmResetAt: resetAtFromDuration(updatedAt, "60s"),
+    }], model);
+    resetUsageStateForTesting();
+
+    const coldStartSnapshot = await readUsage();
+    const reloadedEntry = coldStartSnapshot.get(model, 0);
+    assert.equal(coldStartSnapshot.lastModel, model);
+    assert.equal(reloadedEntry?.remainingRequests, 0);
+    assert.equal(availability(reloadedEntry, updatedAt).requests, 0);
+    assert.equal(reloadedEntry?.rpdResetAt, resetAtFromDuration(updatedAt, "24h"));
+    assert.equal(availability(reloadedEntry, updatedAt + 86_400_000).requests, 1000);
+  } finally {
+    setUsagePersistenceAdapterForTesting(null);
+    resetUsageStateForTesting();
+  }
 });
 
 test("reads quarantined key names from the current snapshot and defaults old snapshots to none", () => {

@@ -38,6 +38,7 @@ import {
 import { KeywordClaimer, type ClaimResult } from "@/components/app/keyword-claimer";
 import { CommonLoader } from "@/components/common-loader";
 import { WorkspaceNavigation } from "@/components/app/workspace-navigation";
+import { notifyGroqUsageUpdated } from "@/lib/groq/usage-events";
 import type {
   GenerationRecord,
   JDAnalysis,
@@ -798,6 +799,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
     } catch (err) {
       toast.error(errorText(err));
     } finally {
+      notifyGroqUsageUpdated();
       setAnalyzing(false);
     }
   }
@@ -840,6 +842,7 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
     } catch (err) {
       toast.error(errorText(err));
     } finally {
+      notifyGroqUsageUpdated();
       setGenerating(false);
     }
   }

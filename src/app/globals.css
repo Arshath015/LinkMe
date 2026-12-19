@@ -3404,6 +3404,41 @@
   font-size: 0.72rem;
 }
 
+.workspace-nav-usage-refresh {
+  display: grid;
+  width: 1.8rem;
+  height: 1.8rem;
+  flex: 0 0 auto;
+  place-items: center;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0.45rem;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.workspace-nav-usage-refresh:hover:not(:disabled) {
+  background: rgb(255 255 255 / 8%);
+  color: var(--sidebar-foreground);
+}
+
+.workspace-nav-usage-refresh:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: 2px;
+}
+
+.workspace-nav-usage-refresh:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.workspace-nav-usage-refresh svg {
+  width: 1rem;
+  height: 1rem;
+}
+
 .workspace-nav-usage-heading svg {
   width: 1.8rem;
   height: 1.8rem;

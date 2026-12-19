@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { GROQ_USAGE_UPDATED_EVENT } from "@/lib/groq/usage-events";
 
 interface UsageAggregate {
   model: string;
@@ -10,6 +12,9 @@ interface UsageAggregate {
   orgBucketMappingComplete: boolean;
   knownKeys: number;
   snapshotUpdatedAt: number | null;
+  rpdResetAt: string | null;
+  tpmResetAt: string | null;
+  rpdWindowRefreshed: boolean;
   rateLimited: boolean;
   rateLimitedBucketCount: number;
   blockedReason: string | null;
@@ -45,6 +50,11 @@ function isUsageAggregate(value: unknown): value is UsageAggregate {
     typeof data.orgBucketMappingComplete === "boolean" &&
     typeof data.knownKeys === "number" &&
     (data.snapshotUpdatedAt === null || typeof data.snapshotUpdatedAt === "number") &&
+    (data.rpdResetAt === null ||
+      (typeof data.rpdResetAt === "string" && Number.isFinite(Date.parse(data.rpdResetAt)))) &&
+    (data.tpmResetAt === null ||
+      (typeof data.tpmResetAt === "string" && Number.isFinite(Date.parse(data.tpmResetAt)))) &&
+    typeof data.rpdWindowRefreshed === "boolean" &&
     typeof data.rateLimited === "boolean" &&
     typeof data.rateLimitedBucketCount === "number" &&
     (data.blockedReason === null || typeof data.blockedReason === "string") &&
@@ -65,6 +75,18 @@ function formatAge(timestamp: number): string {
   return `${Math.floor(minutes / 60)}h ${minutes % 60}m ago`;
 }
 
+function formatResetCountdown(timestamp: string | null, now: number): string | null {
+  if (!timestamp) return null;
+  const resetAt = Date.parse(timestamp);
+  if (!Number.isFinite(resetAt) || resetAt <= now) return null;
+  const time = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(resetAt);
+  return `${formatDuration(Math.ceil((resetAt - now) / 1000))} (${time} IST)`;
+}
+
 /**
  * Shows the latest Groq response-header snapshot without counting keys as
  * independent quotas.
@@ -73,42 +95,87 @@ export function GroqUsageRing() {
   const [data, setData] = useState<UsageAggregate | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refreshCooldownUntil, setRefreshCooldownUntil] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  const requestInFlight = useRef<Promise<void> | null>(null);
+  const mounted = useRef(false);
 
-  useEffect(() => {
-    let cancelled = false;
-    let requestInFlight = false;
-    async function load() {
-      if (requestInFlight) return;
-      requestInFlight = true;
+  const loadSnapshot = useCallback(async (refreshAfterCurrent = false) => {
+    if (requestInFlight.current) {
+      await requestInFlight.current;
+      if (!refreshAfterCurrent) return;
+    }
+    const request = (async () => {
       try {
         const response = await fetch("/api/groq-status", { cache: "no-store" });
         if (!response.ok) throw new Error("Usage status request failed.");
         const result: unknown = await response.json();
         if (!isUsageAggregate(result)) throw new Error("Usage status response was invalid.");
-        if (!cancelled) {
+        if (mounted.current) {
           setData(result);
           setLoadError(null);
         }
       } catch {
-        if (!cancelled) setLoadError("Could not refresh Groq usage status.");
-      } finally {
-        requestInFlight = false;
+        if (mounted.current) setLoadError("Could not refresh Groq usage status.");
       }
+    })();
+    requestInFlight.current = request;
+    try {
+      await request;
+    } finally {
+      if (requestInFlight.current === request) requestInFlight.current = null;
     }
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
     const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void loadSnapshot();
     };
-    void load();
-    const interval = setInterval(() => void load(), 15_000);
+    const refreshAfterGroqCall = () => void loadSnapshot(true);
+    void loadSnapshot();
+    const interval = setInterval(() => void loadSnapshot(), 15_000);
+    const clock = setInterval(() => setNow(Date.now()), 1_000);
     window.addEventListener("focus", refreshWhenVisible);
     document.addEventListener("visibilitychange", refreshWhenVisible);
+    window.addEventListener(GROQ_USAGE_UPDATED_EVENT, refreshAfterGroqCall);
     return () => {
-      cancelled = true;
+      mounted.current = false;
       clearInterval(interval);
+      clearInterval(clock);
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
+      window.removeEventListener(GROQ_USAGE_UPDATED_EVENT, refreshAfterGroqCall);
     };
-  }, []);
+  }, [loadSnapshot]);
+
+  async function refreshUsage() {
+    if (refreshing || now < refreshCooldownUntil) return;
+    setRefreshing(true);
+    setRefreshError(null);
+    setRefreshCooldownUntil(Date.now() + 30_000);
+    try {
+      const response = await fetch("/api/groq/usage/refresh", { method: "POST" });
+      if (!response.ok) {
+        if (response.status === 429) {
+          const retryAfter = Number(response.headers.get("Retry-After"));
+          if (Number.isFinite(retryAfter) && retryAfter > 0) {
+            setRefreshCooldownUntil(Date.now() + retryAfter * 1000);
+          }
+          setRefreshError("Usage refresh is cooling down. Try again shortly.");
+        } else {
+          setRefreshError("Could not refresh Groq usage status.");
+        }
+      }
+      await loadSnapshot(true);
+    } catch {
+      setRefreshError("Could not refresh Groq usage status.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   const { limitRequests, remainingRequests, limitTokens, remainingTokens, soonestResetSeconds } =
     data?.aggregate ?? {
@@ -141,6 +208,18 @@ export function GroqUsageRing() {
         <div className="workspace-nav-usage-heading">
           <RingSvg pct={pct} tone={tone} />
           <strong>Groq usage</strong>
+          <button
+            type="button"
+            className="workspace-nav-usage-refresh"
+            aria-label="Refresh Groq usage"
+            title={now < refreshCooldownUntil
+              ? `Refresh available in ${formatDuration(Math.ceil((refreshCooldownUntil - now) / 1000))}`
+              : "Refresh usage"}
+            disabled={refreshing || now < refreshCooldownUntil}
+            onClick={() => void refreshUsage()}
+          >
+            <RefreshCw aria-hidden="true" className={refreshing ? "animate-spin" : undefined} />
+          </button>
         </div>
         {data ? (
           <>
@@ -152,6 +231,13 @@ export function GroqUsageRing() {
                   : "RPD snapshot unavailable"}
               </strong>
             </p>
+            <p className="workspace-nav-usage-copy" role="status">
+              {data.rpdWindowRefreshed || (data.rpdResetAt !== null && Date.parse(data.rpdResetAt) <= now)
+                ? "Window refreshed — ready"
+                : data.rpdResetAt
+                  ? `RPD resets in ${formatResetCountdown(data.rpdResetAt, now)}`
+                  : "RPD refresh time unavailable"}
+            </p>
             <p className="workspace-nav-usage-metric">
               <span>Tokens</span>
               <strong>
@@ -160,6 +246,11 @@ export function GroqUsageRing() {
                   : "TPM limit not reported"}
               </strong>
             </p>
+            {data.tpmResetAt && (
+              <p className="workspace-nav-usage-copy">
+                TPM refreshes in {formatResetCountdown(data.tpmResetAt, now) ?? "now"}
+              </p>
+            )}
             <p className="workspace-nav-usage-copy">
               Model snapshot: <strong>{data.model}</strong>
               {data.snapshotUpdatedAt !== null ? ` · ${formatAge(data.snapshotUpdatedAt)}` : " · not available yet"}
@@ -175,6 +266,11 @@ export function GroqUsageRing() {
                   ? `Rate limited${data.blockedReason ? ` (${data.blockedReason})` : ""}`
                   : `${data.rateLimitedBucketCount} quota bucket(s) cooling down`}
                 {soonestResetSeconds !== null ? ` · retry in ${formatDuration(soonestResetSeconds)}` : ""}
+              </p>
+            )}
+            {refreshError && (
+              <p role="alert" className="workspace-nav-usage-warning">
+                {refreshError}
               </p>
             )}
             {(data.persistenceWarning || loadError) && (

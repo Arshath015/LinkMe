@@ -74,6 +74,11 @@ export async function GET(req: NextRequest) {
     rateLimitedBucketCount,
     blockedReason,
     persistenceWarning: usage.persistenceWarning,
+    rpdResetAt: latest?.rpdResetAt ?? null,
+    tpmResetAt: latest?.tpmResetAt ?? null,
+    rpdWindowRefreshed: Boolean(
+      latest?.rpdResetAt && Number.isFinite(Date.parse(latest.rpdResetAt)) && now >= Date.parse(latest.rpdResetAt)
+    ),
     aggregate: {
       limitRequests: latest?.limitRequests ?? null,
       remainingRequests,
