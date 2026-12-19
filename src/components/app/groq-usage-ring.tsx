@@ -72,6 +72,7 @@ function formatAge(timestamp: number): string {
 export function GroqUsageRing() {
   const [data, setData] = useState<UsageAggregate | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,54 +110,89 @@ export function GroqUsageRing() {
     };
   }, []);
 
-  if (!data) {
-    return (
-      <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-xs text-muted-foreground">
-        <RingSvg pct={0} tone="muted" />
-        <span>{loadError ?? "Loading Groq usage…"}</span>
-      </div>
-    );
-  }
-
-  const { limitRequests, remainingRequests, soonestResetSeconds } = data.aggregate;
+  const { limitRequests, remainingRequests, limitTokens, remainingTokens, soonestResetSeconds } =
+    data?.aggregate ?? {
+      limitRequests: null,
+      remainingRequests: null,
+      limitTokens: null,
+      remainingTokens: null,
+      soonestResetSeconds: null,
+    };
   const hasRequestData = limitRequests !== null && remainingRequests !== null && limitRequests > 0;
   const used = hasRequestData ? limitRequests - remainingRequests : 0;
   const pct = hasRequestData ? Math.min(100, Math.round((used / limitRequests) * 100)) : 0;
-  const tone = pct >= 90 ? "danger" : pct >= 70 ? "warn" : "ok";
-  const { limitTokens, remainingTokens } = data.aggregate;
+  const tone = !data ? "muted" : pct >= 90 ? "danger" : pct >= 70 ? "warn" : "ok";
+  const statusLabel = loadError ?? (data ? "Groq usage details" : "Loading Groq usage");
 
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-border px-3 py-2">
-      <RingSvg pct={pct} tone={tone} />
-      <div className="flex flex-col text-xs leading-tight">
-        <span className="font-medium text-foreground">
-          {hasRequestData
-            ? `${remainingRequests.toLocaleString()} / ${limitRequests.toLocaleString()} RPD requests remaining`
-            : "Groq usage snapshot not available yet"}
-        </span>
-        <span className="text-muted-foreground">
-          {limitTokens !== null && remainingTokens !== null
-            ? `${remainingTokens.toLocaleString()} / ${limitTokens.toLocaleString()} TPM tokens remaining`
-            : "Token limit not reported"}
-          {data.snapshotUpdatedAt !== null
-            ? ` · ${data.model} header snapshot ${formatAge(data.snapshotUpdatedAt)}`
-            : ""}
-          {data.rateLimited ? ` · rate limited${data.blockedReason ? ` (${data.blockedReason})` : ""}` : ""}
-          {!data.rateLimited && data.rateLimitedBucketCount > 0
-            ? ` · ${data.rateLimitedBucketCount} quota bucket(s) cooling down`
-            : ""}
-          {soonestResetSeconds !== null ? ` · retry in ${formatDuration(soonestResetSeconds)}` : ""}
-          {data.orgBucketMappingComplete
-            ? ` · ${data.totalKeys} keys across ${data.organizationBucketCount} configured quota bucket(s)`
-            : ` · ${data.totalKeys} keys; unmapped keys share one fallback quota pool`}
-        </span>
-        {(data.persistenceWarning || loadError) && (
-          <span role="alert" className="text-destructive">
-            {data.persistenceWarning ?? loadError}
-          </span>
+    <section className={cn("workspace-nav-usage", detailsOpen && "is-open")} aria-label="Groq usage status">
+      <button
+        type="button"
+        className="workspace-nav-usage-trigger"
+        aria-label={detailsOpen ? "Hide Groq usage details" : "Show Groq usage details"}
+        aria-expanded={detailsOpen}
+        title={statusLabel}
+        onClick={() => setDetailsOpen((open) => !open)}
+      >
+        <RingSvg pct={pct} tone={tone} />
+        <span className="workspace-nav-usage-trigger-label">Groq</span>
+      </button>
+      <div className="workspace-nav-usage-details">
+        <div className="workspace-nav-usage-heading">
+          <RingSvg pct={pct} tone={tone} />
+          <strong>Groq usage</strong>
+        </div>
+        {data ? (
+          <>
+            <p className="workspace-nav-usage-metric">
+              <span>Requests</span>
+              <strong>
+                {hasRequestData
+                  ? `${remainingRequests.toLocaleString()} / ${limitRequests.toLocaleString()} RPD remaining`
+                  : "RPD snapshot unavailable"}
+              </strong>
+            </p>
+            <p className="workspace-nav-usage-metric">
+              <span>Tokens</span>
+              <strong>
+                {limitTokens !== null && remainingTokens !== null
+                  ? `${remainingTokens.toLocaleString()} / ${limitTokens.toLocaleString()} TPM remaining`
+                  : "TPM limit not reported"}
+              </strong>
+            </p>
+            <p className="workspace-nav-usage-copy">
+              Model snapshot: <strong>{data.model}</strong>
+              {data.snapshotUpdatedAt !== null ? ` · ${formatAge(data.snapshotUpdatedAt)}` : " · not available yet"}
+            </p>
+            <p className="workspace-nav-usage-copy">
+              {data.orgBucketMappingComplete
+                ? `Key pool: ${data.totalKeys} keys across ${data.organizationBucketCount} quota bucket(s)`
+                : `Key pool: ${data.totalKeys} keys; unmapped keys share one fallback quota pool`}
+            </p>
+            {(data.rateLimited || data.rateLimitedBucketCount > 0 || soonestResetSeconds !== null) && (
+              <p className="workspace-nav-usage-copy">
+                {data.rateLimited
+                  ? `Rate limited${data.blockedReason ? ` (${data.blockedReason})` : ""}`
+                  : `${data.rateLimitedBucketCount} quota bucket(s) cooling down`}
+                {soonestResetSeconds !== null ? ` · retry in ${formatDuration(soonestResetSeconds)}` : ""}
+              </p>
+            )}
+            {(data.persistenceWarning || loadError) && (
+              <p role="alert" className="workspace-nav-usage-warning">
+                {data.persistenceWarning ?? loadError}
+              </p>
+            )}
+          </>
+        ) : (
+          <p
+            role={loadError ? "alert" : undefined}
+            className={loadError ? "workspace-nav-usage-warning" : "workspace-nav-usage-copy"}
+          >
+            {loadError ?? "Loading Groq usage status…"}
+          </p>
         )}
       </div>
-    </div>
+    </section>
   );
 }
 

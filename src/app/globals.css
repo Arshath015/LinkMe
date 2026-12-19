@@ -3349,6 +3349,143 @@
   flex-direction: column;
 }
 
+.workspace-nav-usage {
+  position: relative;
+  min-width: 0;
+  margin: auto 0.8rem 0;
+}
+
+.workspace-nav-usage-trigger {
+  display: none;
+  width: 2.7rem;
+  height: 2.7rem;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 0.7rem;
+  background: rgb(255 255 255 / 4%);
+  color: var(--sidebar-foreground);
+  cursor: pointer;
+}
+
+.workspace-nav-usage-trigger:focus-visible {
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: 2px;
+}
+
+.workspace-nav-usage-trigger-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.workspace-nav-usage-details {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.65rem;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--sidebar-border);
+  border-radius: 0.75rem;
+  background: rgb(255 255 255 / 4%);
+  color: var(--sidebar-foreground);
+  font-size: 0.65rem;
+  line-height: 1.4;
+}
+
+.workspace-nav-usage-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.72rem;
+}
+
+.workspace-nav-usage-heading svg {
+  width: 1.8rem;
+  height: 1.8rem;
+}
+
+.workspace-nav-usage-metric,
+.workspace-nav-usage-copy {
+  min-width: 0;
+  margin: 0;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.workspace-nav-usage-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
+
+.workspace-nav-usage-metric strong,
+.workspace-nav-usage-copy strong {
+  color: var(--sidebar-foreground);
+  font-weight: 600;
+}
+
+.workspace-nav-usage-warning {
+  min-width: 0;
+  margin: 0;
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
+
+.workspace-nav-footer {
+  margin-top: 0;
+}
+
+.workspace-nav.is-collapsed .workspace-nav-usage {
+  margin-inline: 0.45rem;
+}
+
+.workspace-nav.is-collapsed .workspace-nav-usage-trigger {
+  display: grid;
+}
+
+.workspace-nav.is-collapsed .workspace-nav-usage-details {
+  display: none;
+  position: absolute;
+  z-index: 20;
+  bottom: 0;
+  left: calc(100% + 0.5rem);
+  width: min(19rem, calc(100vw - 5.5rem));
+  box-shadow: 0 12px 30px rgb(0 0 0 / 32%);
+}
+
+.workspace-nav.is-collapsed .workspace-nav-usage.is-open .workspace-nav-usage-details {
+  display: flex;
+}
+
+@media (max-width: 1199px) {
+  .workspace-nav-usage {
+    margin-inline: 0.45rem;
+  }
+
+  .workspace-nav-usage-trigger {
+    display: grid;
+  }
+
+  .workspace-nav-usage-details {
+    display: none;
+    position: absolute;
+    z-index: 20;
+    bottom: 0;
+    left: calc(100% + 0.5rem);
+    width: min(19rem, calc(100vw - 5.5rem));
+    box-shadow: 0 12px 30px rgb(0 0 0 / 32%);
+  }
+
+  .workspace-nav-usage.is-open .workspace-nav-usage-details {
+    display: flex;
+  }
+}
+
 @media (max-width: 767px) {
   .workspace-nav.is-collapsed {
     width: 100%;
@@ -3367,6 +3504,42 @@
   .workspace-nav.is-collapsed .workspace-nav-brand {
     align-items: center;
     padding: 0.2rem;
+  }
+
+  .workspace-nav-usage {
+    flex: 0 0 auto;
+    margin: 0 0.15rem;
+  }
+
+  .workspace-nav-usage-trigger {
+    width: 2.4rem;
+    height: 2.4rem;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 0.65rem;
+    background: transparent;
+    color: var(--sidebar-foreground);
+    cursor: pointer;
+  }
+
+  .workspace-nav-usage-trigger svg {
+    width: 1.8rem;
+    height: 1.8rem;
+  }
+
+  .workspace-nav-usage-details,
+  .workspace-nav.is-collapsed .workspace-nav-usage-details {
+    top: calc(100% + 0.45rem);
+    right: 0.5rem;
+    bottom: auto;
+    left: auto;
+    width: min(19rem, calc(100vw - 1rem));
+  }
+
+  .workspace-nav-links {
+    min-width: 0;
+    overflow-x: auto;
   }
 
 }
@@ -3500,6 +3673,11 @@ html.light .workspace-nav-link {
 
 html.light .workspace-nav-footer {
   border-color: rgb(88 88 88 / 14%);
+}
+
+html.light .workspace-nav-usage-details,
+html.light .workspace-nav-usage-trigger {
+  background: rgb(0 0 0 / 3%);
 }
 
 html.light .workspace-nav-account [data-slot="button"] {

@@ -17,6 +17,7 @@ import {
   UserRound,
 } from "lucide-react";
 import { AccountMenu } from "@/components/app/account-menu";
+import { GroqUsageRing } from "@/components/app/groq-usage-ring";
 import { LinkMeLogo } from "@/components/brand/linkme-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -87,6 +88,8 @@ export function WorkspaceNavigation({
           );
         })}
       </nav>
+
+      <GroqUsageRing />
 
       <div className="workspace-nav-footer">
         <div className="workspace-nav-account">

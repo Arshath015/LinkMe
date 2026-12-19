@@ -35,7 +35,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { GroqUsageRing } from "@/components/app/groq-usage-ring";
 import { KeywordClaimer, type ClaimResult } from "@/components/app/keyword-claimer";
 import { CommonLoader } from "@/components/common-loader";
 import { WorkspaceNavigation } from "@/components/app/workspace-navigation";
@@ -1694,7 +1693,6 @@ export function ResumeBuilderApp({ generationId }: { generationId: string | null
                       <Button size="lg" onClick={onAnalyze} disabled={generating || analyzing}>
                         {analyzing ? "Analyzing..." : analysis ? "Analyze another job" : "Analyze job"}
                       </Button>
-                      <GroqUsageRing />
                     </div>
                   </div>
                 </details>
