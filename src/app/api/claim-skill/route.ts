@@ -16,6 +16,7 @@ import { isResumeTrack } from "@/lib/knowledge-base/types";
 import { getAuthenticatedAccount } from "@/lib/session";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { groupClaimsById } from "@/lib/matching/claim-groups";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
 export const maxDuration = 300;
 
@@ -74,7 +75,7 @@ function placementLabel(kb: KnowledgeBase, target: ClaimTarget, supportingProjec
   return projectNames.length > 0 ? `${label} (mapped projects: ${projectNames.join(", ")})` : label;
 }
 
-export async function POST(req: NextRequest) {
+async function post(req: NextRequest) {
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   try {
@@ -250,6 +251,7 @@ export async function POST(req: NextRequest) {
             kb.confirmedSkillClaimGroups.push({ id: claim.groupId, evidence: claim.note! });
           }
         }
+
         kb.confirmedSkillClaims = [
           ...kb.confirmedSkillClaims.filter(
             (existing) =>
@@ -290,3 +292,5 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+
+export const POST = withSafeApiErrors("claim-skill", post);

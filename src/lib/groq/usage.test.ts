@@ -126,6 +126,43 @@ test("reloads persisted quota after a simulated cold start without losing its me
   }
 });
 
+test("keeps an in-memory Groq snapshot and reports a warning when persistence is unavailable", async () => {
+  const model = "test/unavailable-storage";
+  resetUsageStateForTesting();
+  setUsagePersistenceAdapterForTesting({
+    async read() {
+      throw new Error("storage adapter unavailable");
+    },
+    async write() {
+      throw new Error("storage adapter unavailable");
+    },
+  });
+
+  try {
+    await recordUsage([{
+      keyIndex: 0,
+      model,
+      status: "ok",
+      limitRequests: 100,
+      remainingRequests: 73,
+      resetRequestsSeconds: null,
+      limitTokens: 2000,
+      remainingTokens: 1400,
+      resetTokensSeconds: null,
+      retryAfterSeconds: null,
+      reason: null,
+      updatedAt: Date.now(),
+    }], model);
+
+    const snapshot = await readUsage();
+    assert.match(snapshot.persistenceWarning ?? "", /Could not (read|persist)/);
+    assert.equal(snapshot.get(model, 0)?.remainingRequests, 73);
+  } finally {
+    setUsagePersistenceAdapterForTesting(null);
+    resetUsageStateForTesting();
+  }
+});
+
 test("reads quarantined key names from the current snapshot and defaults old snapshots to none", () => {
   const parsed = parseUsageFile(
     {

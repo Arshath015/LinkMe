@@ -2,12 +2,13 @@ import { NextRequest, NextResponse } from "next/server";
 import { env } from "@/lib/env.server";
 import { availability, latestUsageForModel, readUsage } from "@/lib/groq/usage";
 import { getAuthenticatedAccount } from "@/lib/session";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
 /**
  * Report the newest response-header snapshot for the active model. Groq limits
  * are organization-wide, so configured API keys do not multiply the quota.
  */
-export async function GET(req: NextRequest) {
+async function get(req: NextRequest) {
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   const keyEntries = env.groqApiKeyEntries;
@@ -90,3 +91,5 @@ export async function GET(req: NextRequest) {
     headers: { "Cache-Control": "no-store, max-age=0" },
   });
 }
+
+export const GET = withSafeApiErrors("groq-status", get);

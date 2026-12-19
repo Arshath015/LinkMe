@@ -16,6 +16,7 @@ import { checkJobDescription, SuspiciousJobTextError } from "@/lib/safety/jd-gua
 import { rateLimit, TOO_MANY_REQUESTS } from "@/lib/rate-limit";
 import { visibleKnowledgeBase } from "@/lib/knowledge-base/visibility";
 import { buildRequirementGapAnalysis, evidenceByJdKeyword } from "@/lib/matching/evidence";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
 export const maxDuration = 300;
 const ANALYSIS_BUDGET_MS = 240_000;
@@ -29,7 +30,7 @@ const ANALYSIS_BUDGET_MS = 240_000;
  * Returns the extracted JD text and analysis so step 2 (/api/generate) can
  * reuse them instead of analyzing the same job a second time.
  */
-export async function POST(req: NextRequest) {
+async function post(req: NextRequest) {
   const deadlineAt = Date.now() + ANALYSIS_BUDGET_MS;
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
@@ -98,6 +99,7 @@ export async function POST(req: NextRequest) {
         }));
       }
     }
+
     const finalEligibleKb = visibleKnowledgeBase(kb);
     const jdAnalysis = await analyzeJobDescription(jdText, finalEligibleKb, { deadlineAt });
     return NextResponse.json({
@@ -124,3 +126,5 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }
+
+export const POST = withSafeApiErrors("analyze", post);

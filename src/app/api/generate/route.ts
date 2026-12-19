@@ -14,6 +14,7 @@ import type { ResumeTrack } from "@/lib/knowledge-base/types";
 import { getAuthenticatedAccount } from "@/lib/session";
 import { checkJobDescription, SuspiciousJobTextError } from "@/lib/safety/jd-guard";
 import { rateLimit, TOO_MANY_REQUESTS } from "@/lib/rate-limit";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
 export const maxDuration = 300;
 
@@ -56,7 +57,7 @@ async function unsupportedConfirmedKeywords(
   return unsupported;
 }
 
-export async function POST(req: NextRequest) {
+async function post(req: NextRequest) {
   const startedAt = Date.now();
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
@@ -188,3 +189,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withSafeApiErrors("generate", post);

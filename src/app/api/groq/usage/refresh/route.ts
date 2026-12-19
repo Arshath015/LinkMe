@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { GroqAllKeysExhaustedError, probeGroqUsage } from "@/lib/groq/client";
 import { getAuthenticatedAccount } from "@/lib/session";
 import { claimUsageRefreshCooldown } from "@/lib/groq/usage-refresh-cooldown";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
-export async function POST(req: NextRequest) {
+async function post(req: NextRequest) {
   const account = await getAuthenticatedAccount(req);
   if (!account) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
   if (!(await claimUsageRefreshCooldown(account.id))) {
@@ -29,3 +30,5 @@ export async function POST(req: NextRequest) {
     );
   }
 }
+
+export const POST = withSafeApiErrors("groq-usage-refresh", post);
