@@ -8,13 +8,14 @@ import { createEmptyKnowledgeBase, renameKnowledgeBaseTrack, updateKnowledgeBase
 import { importResumeKnowledgeBase } from "@/lib/knowledge-base/import-resume";
 import { hasValidPasswordLength } from "@/lib/password-policy";
 import { clientIp, rateLimit, TOO_MANY_REQUESTS } from "@/lib/rate-limit";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
 export const maxDuration = 300;
 
 const MAX_RESUME_BYTES = 4 * 1024 * 1024;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export async function POST(req: NextRequest) {
+async function post(req: NextRequest) {
   if (
     process.env.NODE_ENV === "production" &&
     (!env.blobToken || !env.legacyOwnerEmail || !process.env.AUTH_SECRET)
@@ -127,7 +128,8 @@ export async function POST(req: NextRequest) {
     if (error instanceof AccountAlreadyExistsError) {
       return NextResponse.json({ error: "An account with this email already exists. Please sign in instead." }, { status: 409 });
     }
-    const message = error instanceof Error ? error.message : "Could not create the account.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    throw error;
   }
 }
+
+export const POST = withSafeApiErrors("signup", post);

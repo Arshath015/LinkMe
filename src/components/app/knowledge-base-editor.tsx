@@ -23,7 +23,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { readApi, errorText } from "@/lib/clientError";
+import { readApi, errorText, readJsonSafely } from "@/lib/clientError";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -2052,7 +2052,10 @@ function ExperienceDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: extractUrl.trim(), kind: "bullets" }),
       });
-      const data = await res.json();
+      const data = await readJsonSafely<{
+        error?: string;
+        bullets: string[];
+      }>(res);
       if (!res.ok) {
         toast.error(data.error || "Could not extract from that URL.");
         return;
@@ -2060,6 +2063,8 @@ function ExperienceDialog({
       appendBullets(data.bullets);
       toast.success(`Added ${data.bullets.length} bullet(s) - review and edit before saving.`);
       setExtractUrl("");
+    } catch (error) {
+      toast.error(errorText(error, "Could not extract from that URL."));
     } finally {
       setExtracting(false);
     }
@@ -2332,7 +2337,11 @@ function ProjectsTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: url.trim() }),
       });
-      const data = await res.json();
+      const data = await readJsonSafely<{
+        error?: string;
+        draft: { name: string; subtitle?: string; stack?: string[]; tags?: string[]; text?: string };
+        sourceUrl: string;
+      }>(res);
       if (!res.ok) {
         toast.error(data.error || "Could not extract from that URL.");
         return;
@@ -2347,6 +2356,8 @@ function ProjectsTab({
       });
       toast.success("Extracted - review and save.");
       setUrl("");
+    } catch (error) {
+      toast.error(errorText(error, "Could not extract from that URL."));
     } finally {
       setExtracting(false);
     }

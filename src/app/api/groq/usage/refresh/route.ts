@@ -24,10 +24,7 @@ async function post(req: NextRequest) {
         { status: 429, headers: { "Retry-After": "30", "Cache-Control": "no-store" } }
       );
     }
-    return NextResponse.json(
-      { error: "Could not refresh Groq usage status." },
-      { status: 503, headers: { "Cache-Control": "no-store" } }
-    );
+    throw error;
   }
 }
 

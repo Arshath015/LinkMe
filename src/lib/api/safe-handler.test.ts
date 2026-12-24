@@ -2,23 +2,27 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { withSafeApiErrors } from "./safe-handler";
 
-test("turns an escaped persistence failure into a structured, non-sensitive JSON response", async () => {
+test("login and usage boundaries turn storage exceptions into structured non-sensitive JSON", async () => {
   const logged: string[] = [];
   const originalError = console.error;
   console.error = (...values: unknown[]) => logged.push(values.map(String).join(" "));
   try {
-    const handler = withSafeApiErrors("test-persistence", async () => {
-      throw new Error("storage backend detail");
-    });
-    const response = await handler(new Request("https://example.test/api"));
+    for (const route of ["login", "groq-status"]) {
+      const handler = withSafeApiErrors(route, async () => {
+        throw new Error("storage backend detail");
+      });
+      const response = await handler(new Request("https://example.test/api"));
 
-    assert.equal(response.status, 500);
-    assert.deepEqual(await response.json(), {
-      error: "The request could not be completed.",
-      code: "INTERNAL_API_ERROR",
-    });
-    assert.equal(logged.length, 1);
+      assert.equal(response.status, 500);
+      assert.deepEqual(await response.json(), {
+        error: "The request could not be completed.",
+        code: "INTERNAL_API_ERROR",
+      });
+    }
+    assert.equal(logged.length, 2);
     assert.equal(logged[0].includes("storage backend detail"), false);
+    assert.match(logged[0], /"errorCode":"INTERNAL_API_ERROR"/);
+    assert.match(logged[0], /"errorName":"Error"/);
   } finally {
     console.error = originalError;
   }

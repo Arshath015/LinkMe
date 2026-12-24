@@ -12,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { AuthShowcase } from "@/components/brand/auth-showcase";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "@/lib/password-policy";
 import { CommonLoader } from "@/components/common-loader";
+import { readJsonSafely } from "@/lib/clientError";
 
 export default function SignupPage() {
   const router = useRouter();
@@ -52,11 +53,11 @@ export default function SignupPage() {
       if (resume) form.set("resume", resume);
 
       const response = await fetch("/api/signup", { method: "POST", body: form });
-      const data = (await response.json()) as {
+      const data = await readJsonSafely<{
         ok?: boolean;
         error?: string;
         resumeImported?: boolean;
-      };
+      }>(response);
       if (!response.ok || !data.ok) {
         setError(data.error || "Could not create your account.");
         return;

@@ -2,8 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { createSessionToken, SESSION_COOKIE_NAME, SESSION_DURATION_MS } from "@/lib/auth";
 import { emailHash, verifyAccountPassword } from "@/lib/accounts";
 import { clientIp, rateLimit, TOO_MANY_REQUESTS } from "@/lib/rate-limit";
+import { withSafeApiErrors } from "@/lib/api/safe-handler";
 
-export async function POST(req: NextRequest) {
+async function post(req: NextRequest) {
   if (process.env.NODE_ENV === "production" && !process.env.AUTH_SECRET) {
     return NextResponse.json({ ok: false, error: "Account sessions are not configured. Set AUTH_SECRET." }, { status: 503 });
   }
@@ -51,3 +52,5 @@ export async function POST(req: NextRequest) {
   });
   return res;
 }
+
+export const POST = withSafeApiErrors("login", post);

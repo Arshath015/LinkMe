@@ -3,6 +3,7 @@ import { del, list, put, get } from "@vercel/blob";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { env } from "@/lib/env.server";
+import { retryTransientStoreOperation } from "@/lib/store/retry";
 import type { GenerationRecord, HistorySummary } from "@/lib/types";
 
 /**
@@ -74,9 +75,13 @@ export async function deleteUserData(scope: UserDataScope): Promise<void> {
   if (useBlob) {
     let cursor: string | undefined;
     do {
-      const result = await list({ prefix, limit: 1000, cursor, token: env.blobToken });
+      const result = await retryTransientStoreOperation(() =>
+        list({ prefix, limit: 1000, cursor, token: env.blobToken })
+      );
       if (result.blobs.length > 0) {
-        await del(result.blobs.map((blob) => blob.pathname), { token: env.blobToken });
+        await retryTransientStoreOperation(() =>
+          del(result.blobs.map((blob) => blob.pathname), { token: env.blobToken })
+        );
       }
       cursor = result.hasMore ? result.cursor : undefined;
     } while (cursor);
@@ -88,7 +93,7 @@ export async function deleteUserData(scope: UserDataScope): Promise<void> {
 
 export async function deleteStoredFile(relPath: string): Promise<void> {
   if (useBlob) {
-    await del(relPath, { token: env.blobToken });
+    await retryTransientStoreOperation(() => del(relPath, { token: env.blobToken }));
     return;
   }
   await fs.rm(path.join(LOCAL_DIR, relPath), { force: true });
@@ -109,10 +114,12 @@ async function localWrite(relPath: string, data: Buffer | string): Promise<void>
 }
 
 async function blobRead(pathname: string, useCache = true): Promise<Buffer | null> {
-  const result = await get(pathname, { access: "private", token: env.blobToken, useCache });
-  if (!result?.stream) return null;
-  const arrayBuffer = await new Response(result.stream).arrayBuffer();
-  return Buffer.from(arrayBuffer);
+  return retryTransientStoreOperation(async () => {
+    const result = await get(pathname, { access: "private", token: env.blobToken, useCache });
+    if (!result?.stream) return null;
+    const arrayBuffer = await new Response(result.stream).arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  });
 }
 
 async function blobReadJson<T>(pathname: string): Promise<T | null> {
@@ -133,13 +140,13 @@ async function putIndex(index: HistorySummary[], scope: UserDataScope): Promise<
   const json = JSON.stringify(index);
   const indexPath = scopedPath(scope, "history/index.json");
   if (useBlob) {
-    await put(indexPath, json, {
+    await retryTransientStoreOperation(() => put(indexPath, json, {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: "application/json",
       token: env.blobToken,
-    });
+    }));
     return;
   }
   await localWrite(indexPath, json);
@@ -167,13 +174,13 @@ export async function saveGeneration(
   const json = JSON.stringify(savedRecord);
   const recordPath = scopedPath(scope, `history/${savedRecord.id}.json`);
   if (useBlob) {
-    await put(recordPath, json, {
+    await retryTransientStoreOperation(() => put(recordPath, json, {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: "application/json",
       token: env.blobToken,
-    });
+    }));
   } else {
     await localWrite(recordPath, json);
   }
@@ -293,16 +300,16 @@ export async function deleteGeneration(id: string, scope: UserDataScope = "legac
   if (useBlob) {
     let cursor: string | undefined;
     do {
-      const result = await list({
+      const result = await retryTransientStoreOperation(() => list({
         prefix: scopedPath(scope, `history/${id}/`),
         limit: 1000,
         cursor,
         token: env.blobToken,
-      });
+      }));
       paths.push(...result.blobs.map((blob) => blob.pathname));
       cursor = result.hasMore ? result.cursor : undefined;
     } while (cursor);
-    await del(paths, { token: env.blobToken });
+    await retryTransientStoreOperation(() => del(paths, { token: env.blobToken }));
   } else {
     await Promise.all([
       ...paths.map((filePath) => fs.rm(path.join(LOCAL_DIR, filePath), { force: true })),
@@ -327,13 +334,13 @@ export async function saveFile(
 ): Promise<void> {
   const filePath = scopedPath(scope, `files/${id}/${kind}`);
   if (useBlob) {
-    await put(filePath, data, {
+    await retryTransientStoreOperation(() => put(filePath, data, {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: contentType(kind),
       token: env.blobToken,
-    });
+    }));
     return;
   }
   await localWrite(filePath, data);
@@ -487,13 +494,13 @@ export async function readJson<T>(key: string): Promise<T | null> {
 export async function writeJson<T>(key: string, value: T): Promise<void> {
   const json = JSON.stringify(value);
   if (useBlob) {
-    await put(key, json, {
+    await retryTransientStoreOperation(() => put(key, json, {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: "application/json",
       token: env.blobToken,
-    });
+    }));
     return;
   }
   await localWrite(key, json);
@@ -529,13 +536,13 @@ export async function writeUserFile(
 ): Promise<void> {
   const filePath = scopedPath(scope, key);
   if (useBlob) {
-    await put(filePath, data, {
+    await retryTransientStoreOperation(() => put(filePath, data, {
       access: "private",
       addRandomSuffix: false,
       allowOverwrite: true,
       contentType: mimeType,
       token: env.blobToken,
-    });
+    }));
     return;
   }
   await localWrite(filePath, data);
@@ -544,7 +551,7 @@ export async function writeUserFile(
 export async function deleteUserFile(scope: UserDataScope, key: string): Promise<void> {
   const filePath = scopedPath(scope, key);
   if (useBlob) {
-    await del(filePath, { token: env.blobToken });
+    await retryTransientStoreOperation(() => del(filePath, { token: env.blobToken }));
     return;
   }
   await fs.rm(path.join(LOCAL_DIR, filePath), { force: true });
@@ -553,13 +560,23 @@ export async function deleteUserFile(scope: UserDataScope, key: string): Promise
 export async function createJsonIfAbsent<T>(key: string, value: T): Promise<void> {
   const json = JSON.stringify(value);
   if (useBlob) {
-    await put(key, json, {
-      access: "private",
-      addRandomSuffix: false,
-      allowOverwrite: false,
-      contentType: "application/json",
-      token: env.blobToken,
-    });
+    try {
+      await retryTransientStoreOperation(() => put(key, json, {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: false,
+        contentType: "application/json",
+        token: env.blobToken,
+      }));
+    } catch (error) {
+      let existing: Buffer | null;
+      try {
+        existing = await blobRead(key, false);
+      } catch {
+        throw error;
+      }
+      if (!existing || existing.toString("utf8") !== json) throw error;
+    }
     return;
   }
   const fullPath = path.join(LOCAL_DIR, key);

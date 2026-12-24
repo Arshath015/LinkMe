@@ -17,7 +17,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
-import { readApi } from "@/lib/clientError";
+import { readApi, readJsonSafely } from "@/lib/clientError";
 
 interface AccountSummary {
   fullName: string;
@@ -50,7 +50,7 @@ export function AccountMenu({
     fetch("/api/account")
       .then(async (response) => {
         if (!response.ok) return;
-        const data = (await response.json()) as { account?: AccountSummary };
+        const data = await readJsonSafely<{ account?: AccountSummary }>(response);
         if (!cancelled && data.account) setAccount(data.account);
       })
       .catch(() => {

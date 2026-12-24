@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { GROQ_USAGE_UPDATED_EVENT } from "@/lib/groq/usage-events";
+import { errorText, readJsonSafely } from "@/lib/clientError";
 
 interface UsageAggregate {
   model: string;
@@ -110,15 +111,16 @@ export function GroqUsageRing() {
     const request = (async () => {
       try {
         const response = await fetch("/api/groq-status", { cache: "no-store" });
-        if (!response.ok) throw new Error("Usage status request failed.");
-        const result: unknown = await response.json();
+        const result: unknown = await readJsonSafely<unknown>(response);
         if (!isUsageAggregate(result)) throw new Error("Usage status response was invalid.");
         if (mounted.current) {
           setData(result);
           setLoadError(null);
         }
-      } catch {
-        if (mounted.current) setLoadError("Could not refresh Groq usage status.");
+      } catch (error) {
+        if (mounted.current) {
+          setLoadError(errorText(error, "Could not refresh Groq usage status."));
+        }
       }
     })();
     requestInFlight.current = request;
@@ -166,12 +168,18 @@ export function GroqUsageRing() {
           }
           setRefreshError("Usage refresh is cooling down. Try again shortly.");
         } else {
-          setRefreshError("Could not refresh Groq usage status.");
+          try {
+            await readJsonSafely<unknown>(response);
+          } catch (error) {
+            setRefreshError(errorText(error, "Could not refresh Groq usage status."));
+          }
         }
+      } else {
+        await readJsonSafely<unknown>(response);
       }
       await loadSnapshot(true);
-    } catch {
-      setRefreshError("Could not refresh Groq usage status.");
+    } catch (error) {
+      setRefreshError(errorText(error, "Could not refresh Groq usage status."));
     } finally {
       setRefreshing(false);
     }

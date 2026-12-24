@@ -287,9 +287,18 @@ async function post(req: NextRequest) {
       needsContext: partition.needsContext,
       unsupportedPlacements: partition.unsupportedPlacements,
     });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not save those skills.";
-    return NextResponse.json({ error: message }, { status: 500 });
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : "NonErrorThrow";
+    console.error("[api]", JSON.stringify({
+      event: "handler_failed",
+      route: "claim-skill",
+      errorCode: "CLAIM_SKILL_FAILED",
+      errorName: errorName.replace(/[^A-Za-z0-9_]/g, "").slice(0, 60) || "UnknownError",
+    }));
+    return NextResponse.json(
+      { error: "The request could not be completed.", code: "CLAIM_SKILL_FAILED" },
+      { status: 500, headers: { "Cache-Control": "no-store" } }
+    );
   }
 }
 

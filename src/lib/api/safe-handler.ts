@@ -18,12 +18,12 @@ export function withSafeApiErrors<RequestType extends Request>(
       response = await handler(request);
     } catch (error) {
       const errorName = error instanceof Error ? error.name : "NonErrorThrow";
-      const reason = errorName.replace(/[^A-Za-z0-9_]/g, "").slice(0, 60) || "UnknownError";
+      const safeErrorName = errorName.replace(/[^A-Za-z0-9_]/g, "").slice(0, 60) || "UnknownError";
       console.error("[api]", JSON.stringify({
         event: "handler_failed",
         route,
-        code: "INTERNAL_API_ERROR",
-        reason,
+        errorCode: "INTERNAL_API_ERROR",
+        errorName: safeErrorName,
       }));
       return Response.json(
         { error: "The request could not be completed.", code: "INTERNAL_API_ERROR" },

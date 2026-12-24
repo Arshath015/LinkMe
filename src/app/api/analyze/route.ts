@@ -123,7 +123,7 @@ async function post(req: NextRequest) {
     if (err instanceof GroqRequestError) {
       return NextResponse.json({ error: message }, { status: 503 });
     }
-    return NextResponse.json({ error: message }, { status: 500 });
+    throw err;
   }
 }
 

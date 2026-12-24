@@ -1,6 +1,7 @@
 import "server-only";
 import { BlobError, BlobPreconditionFailedError, get, put } from "@vercel/blob";
 import { readJson, writeJson } from "@/lib/store";
+import { retryTransientStoreOperation } from "@/lib/store/retry";
 import { env } from "@/lib/env.server";
 
 /**
@@ -511,11 +512,11 @@ async function writeUsageFile(file: UsageFile): Promise<void> {
   }
 
   for (let attempt = 0; attempt < 5; attempt++) {
-    const currentBlob = await get(USAGE_KEY, {
+    const currentBlob = await retryTransientStoreOperation(() => get(USAGE_KEY, {
       access: "private",
       token: env.blobToken,
       useCache: false,
-    });
+    }));
     const currentRaw: unknown = currentBlob?.statusCode === 200
       ? await new Response(currentBlob.stream).json()
       : null;
@@ -523,14 +524,14 @@ async function writeUsageFile(file: UsageFile): Promise<void> {
     const next = mergeUsageFiles(current, file);
 
     try {
-      await put(USAGE_KEY, JSON.stringify(next), {
+      await retryTransientStoreOperation(() => put(USAGE_KEY, JSON.stringify(next), {
         access: "private",
         token: env.blobToken,
         addRandomSuffix: false,
         allowOverwrite: currentBlob !== null,
         contentType: "application/json",
         ...(currentBlob?.statusCode === 200 ? { ifMatch: currentBlob.blob.etag } : {}),
-      });
+      }));
       return;
     } catch (error) {
       const shouldRetry =

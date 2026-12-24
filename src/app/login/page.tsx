@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Label } from "@/components/ui/label";
 import { CommonLoader } from "@/components/common-loader";
 import { AuthShowcase } from "@/components/brand/auth-showcase";
+import { readJsonSafely } from "@/lib/clientError";
 
 function LoginForm() {
   const router = useRouter();
@@ -24,7 +25,7 @@ function LoginForm() {
     setError(null);
     try {
       const res = await fetch("/api/demo-login", { method: "POST" });
-      const data = await res.json();
+      const data = await readJsonSafely<{ ok?: boolean; error?: string }>(res);
       if (!res.ok || !data.ok) {
         setError(data.error || "The demo could not be started.");
         return;
@@ -48,7 +49,7 @@ function LoginForm() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const data = await res.json();
+      const data = await readJsonSafely<{ ok?: boolean; error?: string }>(res);
       if (!res.ok || !data.ok) {
         setError(data.error || "Invalid email or password.");
         return;
