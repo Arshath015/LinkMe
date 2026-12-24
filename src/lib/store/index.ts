@@ -1,8 +1,10 @@
 import "server-only";
 import { del, list, put, get } from "@vercel/blob";
+import { Pool } from "pg";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { env } from "@/lib/env.server";
+import { createPostgresStore, decodeStoredBuffer, encodeStoredBuffer, type PostgresStore } from "@/lib/store/postgres";
 import { retryTransientStoreOperation } from "@/lib/store/retry";
 import type { GenerationRecord, HistorySummary } from "@/lib/types";
 
@@ -10,11 +12,9 @@ import type { GenerationRecord, HistorySummary } from "@/lib/types";
  * Minimal persistence for generated resumes/cover letters: a JSON record per
  * generation, a small history index, and the rendered PDF/DOCX file bytes.
  *
- * Uses a private Vercel Blob store in production (set BLOB_READ_WRITE_TOKEN).
- * Falls back to a local .data/ directory when that token isn't set, so local
- * dev works without any cloud setup. Blobs are private (require the store's
- * token to read), and the app only ever reads them server-side - it never
- * exposes a blob URL to the client.
+ * Uses Postgres when DATABASE_URL is configured, then private Vercel Blob,
+ * then a local .data/ directory. Blobs and database records are only read
+ * server-side; storage URLs are never exposed to the client.
  */
 
 export type FileKind = "resume.pdf" | "resume.docx" | "cover-letter.pdf" | "cover-letter.docx";
@@ -44,8 +44,87 @@ const FILE_KINDS: FileKind[] = [
   "cover-letter.docx",
 ];
 
-const useBlob = Boolean(env.blobToken);
+const READ_CACHE_TTL_MS = 15_000;
+const readCache = new Map<string, { expiresAt: number; value: unknown | null }>();
+let postgresStore: PostgresStore | null = null;
 const LOCAL_DIR = path.join(process.cwd(), ".data");
+
+function isPostgresEnabled(): boolean {
+  return Boolean(process.env.DATABASE_URL);
+}
+
+function isBlobEnabled(): boolean {
+  return !isPostgresEnabled() && Boolean(env.blobToken);
+}
+
+function getPostgresStore(): PostgresStore {
+  if (!postgresStore) {
+    const connectionString = process.env.DATABASE_URL;
+    if (!connectionString) throw new Error("DATABASE_URL is not configured.");
+    const hostname = new URL(connectionString).hostname;
+    const localHost = hostname === "localhost" || hostname === "127.0.0.1" ||
+      hostname === "::1" || hostname === "[::1]";
+    const pool = new Pool({
+      connectionString,
+      max: 5,
+      connectionTimeoutMillis: 5_000,
+      idleTimeoutMillis: 30_000,
+      ...(localHost ? {} : { ssl: { rejectUnauthorized: false } }),
+    });
+    postgresStore = createPostgresStore(pool);
+  }
+  return postgresStore;
+}
+
+function readCached<T>(key: string): T | null | undefined {
+  if (key !== "groq/usage.json") return undefined;
+  const cached = readCache.get(key);
+  if (!cached || cached.expiresAt <= Date.now()) {
+    readCache.delete(key);
+    return undefined;
+  }
+  return cached.value as T | null;
+}
+
+function cacheRead(key: string, value: unknown | null): void {
+  if (key === "groq/usage.json") {
+    readCache.set(key, { value, expiresAt: Date.now() + READ_CACHE_TTL_MS });
+  }
+}
+
+function invalidateReadCache(key: string): void {
+  readCache.delete(key);
+}
+
+export function invalidateJsonReadCache(key: string): void {
+  invalidateReadCache(key);
+}
+
+async function postgresReadJson<T>(key: string): Promise<T | null> {
+  const value = await getPostgresStore().get(key) as T | null;
+  return value;
+}
+
+async function postgresReadFile(key: string): Promise<Buffer | null> {
+  const value = await getPostgresStore().get(key);
+  if (value === null) return null;
+  return decodeStoredBuffer(value) ?? Buffer.from(JSON.stringify(value), "utf8");
+}
+
+async function postgresWriteJson(key: string, serialized: string): Promise<void> {
+  await getPostgresStore().set(key, JSON.parse(serialized) as unknown);
+  invalidateReadCache(key);
+}
+
+async function postgresWriteFile(key: string, value: Buffer): Promise<void> {
+  await getPostgresStore().set(key, encodeStoredBuffer(value));
+  invalidateReadCache(key);
+}
+
+async function postgresDelete(key: string): Promise<void> {
+  await getPostgresStore().delete(key);
+  invalidateReadCache(key);
+}
 
 function scopedPath(scope: UserDataScope, relPath: string): string {
   if (
@@ -72,7 +151,11 @@ export async function deleteUserData(scope: UserDataScope): Promise<void> {
   }
 
   const prefix = `users/${scope}/`;
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await getPostgresStore().deletePrefix(prefix);
+    return;
+  }
+  if (isBlobEnabled()) {
     let cursor: string | undefined;
     do {
       const result = await retryTransientStoreOperation(() =>
@@ -92,7 +175,11 @@ export async function deleteUserData(scope: UserDataScope): Promise<void> {
 }
 
 export async function deleteStoredFile(relPath: string): Promise<void> {
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresDelete(relPath);
+    return;
+  }
+  if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => del(relPath, { token: env.blobToken }));
     return;
   }
@@ -129,7 +216,10 @@ async function blobReadJson<T>(pathname: string): Promise<T | null> {
 
 async function getIndex(scope: UserDataScope): Promise<HistorySummary[]> {
   const indexPath = scopedPath(scope, "history/index.json");
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    return (await postgresReadJson<HistorySummary[]>(indexPath)) ?? [];
+  }
+  if (isBlobEnabled()) {
     return (await blobReadJson<HistorySummary[]>(indexPath)) ?? [];
   }
   const buf = await localRead(indexPath);
@@ -139,7 +229,11 @@ async function getIndex(scope: UserDataScope): Promise<HistorySummary[]> {
 async function putIndex(index: HistorySummary[], scope: UserDataScope): Promise<void> {
   const json = JSON.stringify(index);
   const indexPath = scopedPath(scope, "history/index.json");
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresWriteJson(indexPath, json);
+    return;
+  }
+  if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => put(indexPath, json, {
       access: "private",
       addRandomSuffix: false,
@@ -173,7 +267,9 @@ export async function saveGeneration(
       };
   const json = JSON.stringify(savedRecord);
   const recordPath = scopedPath(scope, `history/${savedRecord.id}.json`);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresWriteJson(recordPath, json);
+  } else if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => put(recordPath, json, {
       access: "private",
       addRandomSuffix: false,
@@ -279,7 +375,10 @@ export async function archiveGenerationVersion(
 
 export async function getGeneration(id: string, scope: UserDataScope = "legacy"): Promise<GenerationRecord | null> {
   const recordPath = scopedPath(scope, `history/${id}.json`);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    return postgresReadJson<GenerationRecord>(recordPath);
+  }
+  if (isBlobEnabled()) {
     return blobReadJson<GenerationRecord>(recordPath);
   }
   const buf = await localRead(recordPath);
@@ -297,7 +396,10 @@ export async function deleteGeneration(id: string, scope: UserDataScope = "legac
     scopedPath(scope, `history/${id}.json`),
   ];
 
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await Promise.all(paths.map((filePath) => postgresDelete(filePath)));
+    await getPostgresStore().deletePrefix(scopedPath(scope, `history/${id}/`));
+  } else if (isBlobEnabled()) {
     let cursor: string | undefined;
     do {
       const result = await retryTransientStoreOperation(() => list({
@@ -333,7 +435,11 @@ export async function saveFile(
   scope: UserDataScope = "legacy"
 ): Promise<void> {
   const filePath = scopedPath(scope, `files/${id}/${kind}`);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresWriteFile(filePath, data);
+    return;
+  }
+  if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => put(filePath, data, {
       access: "private",
       addRandomSuffix: false,
@@ -366,7 +472,10 @@ export async function getFile(
     }
   }
   const filePath = scopedPath(scope, `files/${id}/${kind}`);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    return postgresReadFile(filePath);
+  }
+  if (isBlobEnabled()) {
     return blobRead(filePath, false);
   }
   return localRead(filePath);
@@ -486,14 +595,28 @@ export async function restoreGenerationVersion(
  * rather than a module-level variable.
  */
 export async function readJson<T>(key: string): Promise<T | null> {
-  if (useBlob) return blobReadJson<T>(key);
-  const buf = await localRead(key);
-  return buf ? (JSON.parse(buf.toString("utf8")) as T) : null;
+  const cached = readCached<T>(key);
+  if (cached !== undefined) return cached;
+  let value: T | null;
+  if (isPostgresEnabled()) {
+    value = await postgresReadJson<T>(key);
+  } else if (isBlobEnabled()) {
+    value = await blobReadJson<T>(key);
+  } else {
+    const buf = await localRead(key);
+    value = buf ? (JSON.parse(buf.toString("utf8")) as T) : null;
+  }
+  cacheRead(key, value);
+  return value;
 }
 
 export async function writeJson<T>(key: string, value: T): Promise<void> {
   const json = JSON.stringify(value);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresWriteJson(key, json);
+    return;
+  }
+  if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => put(key, json, {
       access: "private",
       addRandomSuffix: false,
@@ -501,9 +624,10 @@ export async function writeJson<T>(key: string, value: T): Promise<void> {
       contentType: "application/json",
       token: env.blobToken,
     }));
-    return;
+  } else {
+    await localWrite(key, json);
   }
-  await localWrite(key, json);
+  invalidateReadCache(key);
 }
 
 export async function readUserJson<T>(scope: UserDataScope, key: string): Promise<T | null> {
@@ -524,7 +648,8 @@ export async function createUserJsonIfAbsent<T>(
 
 export async function readUserFile(scope: UserDataScope, key: string): Promise<Buffer | null> {
   const filePath = scopedPath(scope, key);
-  if (useBlob) return blobRead(filePath, false);
+  if (isPostgresEnabled()) return postgresReadFile(filePath);
+  if (isBlobEnabled()) return blobRead(filePath, false);
   return localRead(filePath);
 }
 
@@ -535,7 +660,11 @@ export async function writeUserFile(
   mimeType: string
 ): Promise<void> {
   const filePath = scopedPath(scope, key);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresWriteFile(filePath, data);
+    return;
+  }
+  if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => put(filePath, data, {
       access: "private",
       addRandomSuffix: false,
@@ -550,7 +679,11 @@ export async function writeUserFile(
 
 export async function deleteUserFile(scope: UserDataScope, key: string): Promise<void> {
   const filePath = scopedPath(scope, key);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    await postgresDelete(filePath);
+    return;
+  }
+  if (isBlobEnabled()) {
     await retryTransientStoreOperation(() => del(filePath, { token: env.blobToken }));
     return;
   }
@@ -559,7 +692,13 @@ export async function deleteUserFile(scope: UserDataScope, key: string): Promise
 
 export async function createJsonIfAbsent<T>(key: string, value: T): Promise<void> {
   const json = JSON.stringify(value);
-  if (useBlob) {
+  if (isPostgresEnabled()) {
+    const created = await getPostgresStore().createIfAbsent(key, JSON.parse(json) as unknown);
+    if (!created) throw new Error(`Storage key already exists: ${key}`);
+    invalidateReadCache(key);
+    return;
+  }
+  if (isBlobEnabled()) {
     try {
       await retryTransientStoreOperation(() => put(key, json, {
         access: "private",

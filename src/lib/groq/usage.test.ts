@@ -126,6 +126,47 @@ test("reloads persisted quota after a simulated cold start without losing its me
   }
 });
 
+test("throttles routine Groq snapshot writes but persists an explicitly refreshed snapshot", async () => {
+  let writes = 0;
+  const model = "test/throttled-usage";
+  const entry = (remainingRequests: number) => ({
+    keyIndex: 0,
+    model,
+    status: "ok" as const,
+    limitRequests: 100,
+    remainingRequests,
+    resetRequestsSeconds: 60,
+    limitTokens: 2000,
+    remainingTokens: 1500,
+    resetTokensSeconds: 60,
+    retryAfterSeconds: null,
+    reason: null,
+    updatedAt: Date.now(),
+  });
+  resetUsageStateForTesting();
+  setUsagePersistenceAdapterForTesting({
+    async read() {
+      return null;
+    },
+    async write() {
+      writes++;
+    },
+  });
+
+  try {
+    await recordUsage([entry(90)], model);
+    await recordUsage([entry(80)], model);
+    assert.equal(writes, 1);
+    await recordUsage([entry(70)], model, [], {}, {}, true);
+    assert.equal(writes, 2);
+    await recordUsage([], null, ["GROQ_API_KEY_1"]);
+    assert.equal(writes, 3);
+  } finally {
+    setUsagePersistenceAdapterForTesting(null);
+    resetUsageStateForTesting();
+  }
+});
+
 test("keeps an in-memory Groq snapshot and reports a warning when persistence is unavailable", async () => {
   const model = "test/unavailable-storage";
   resetUsageStateForTesting();

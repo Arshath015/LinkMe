@@ -708,7 +708,8 @@ export async function probeGroqUsage(): Promise<void> {
       answeredBy,
       [...quarantinedKeyNames],
       {},
-      rateLimitedUntilByOrgModel
+      rateLimitedUntilByOrgModel,
+      true
     );
   }
 }

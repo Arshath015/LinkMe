@@ -1,6 +1,6 @@
 import "server-only";
 import { BlobError, BlobPreconditionFailedError, get, put } from "@vercel/blob";
-import { readJson, writeJson } from "@/lib/store";
+import { invalidateJsonReadCache, readJson, writeJson } from "@/lib/store";
 import { retryTransientStoreOperation } from "@/lib/store/retry";
 import { env } from "@/lib/env.server";
 
@@ -61,7 +61,8 @@ interface UsageFile {
 const USAGE_KEY = "groq/usage.json";
 const KEY_QUARANTINE_MS = 24 * 60 * 60 * 1000;
 const VERCEL_STORAGE_WARNING =
-  "Persistent Groq usage storage is unavailable. Configure BLOB_READ_WRITE_TOKEN in Vercel.";
+  "Persistent Groq usage storage is unavailable. Configure DATABASE_URL or BLOB_READ_WRITE_TOKEN in Vercel.";
+const USAGE_PERSIST_INTERVAL_MS = 60_000;
 
 export interface UsagePersistenceAdapter {
   read(): Promise<unknown | null>;
@@ -426,6 +427,7 @@ const rateLimitedModelsHere = new Map<string, number>();
 const rateLimitedOrgModelsHere = new Map<string, number>();
 let lastModelHere: string | null = null;
 let writePersistenceWarningHere: string | null = null;
+let lastPersistedAt = 0;
 
 function mergeSeenHere(file: UsageFile): UsageFile {
   for (const [key, mine] of seenHere) {
@@ -497,13 +499,21 @@ async function readFile(): Promise<{ file: UsageFile; migrated: boolean }> {
   if (testPersistenceAdapter) {
     return parseUsageFile(await testPersistenceAdapter.read(), env.groqModel);
   }
-  if (process.env.VERCEL && !env.blobToken) throw new Error(VERCEL_STORAGE_WARNING);
+  if (process.env.VERCEL && !env.blobToken && !process.env.DATABASE_URL) {
+    throw new Error(VERCEL_STORAGE_WARNING);
+  }
   return parseUsageFile(await readJson<unknown>(USAGE_KEY), env.groqModel);
 }
 
 async function writeUsageFile(file: UsageFile): Promise<void> {
   if (testPersistenceAdapter) {
     await testPersistenceAdapter.write(file);
+    return;
+  }
+  if (process.env.DATABASE_URL) {
+    const stored = await readJson<unknown>(USAGE_KEY);
+    const next = mergeUsageFiles(parseUsageFile(stored, env.groqModel).file, file);
+    await writeJson(USAGE_KEY, next);
     return;
   }
   if (!env.blobToken) {
@@ -532,6 +542,7 @@ async function writeUsageFile(file: UsageFile): Promise<void> {
         contentType: "application/json",
         ...(currentBlob?.statusCode === 200 ? { ifMatch: currentBlob.blob.etag } : {}),
       }));
+      invalidateJsonReadCache(USAGE_KEY);
       return;
     } catch (error) {
       const shouldRetry =
@@ -550,6 +561,7 @@ export function resetUsageStateForTesting(): void {
   rateLimitedOrgModelsHere.clear();
   lastModelHere = null;
   writePersistenceWarningHere = null;
+  lastPersistedAt = 0;
   writeQueue = Promise.resolve();
 }
 
@@ -571,7 +583,7 @@ export async function readUsage(): Promise<UsageSnapshot> {
   const persistenceDisabled = persistenceDisabledForTests();
   let persistenceWarning = persistenceDisabled
     ? null
-    : process.env.VERCEL && !env.blobToken
+    : process.env.VERCEL && !env.blobToken && !process.env.DATABASE_URL
       ? VERCEL_STORAGE_WARNING
     : writePersistenceWarningHere;
   if (!persistenceWarning && !persistenceDisabled) {
@@ -624,7 +636,8 @@ export async function recordUsage(
   lastModel: string | null,
   quarantinedKeyNames: string[] = [],
   rateLimitedUntilByModel: Record<string, number> = {},
-  rateLimitedUntilByOrgModel: Record<string, number> = {}
+  rateLimitedUntilByOrgModel: Record<string, number> = {},
+  forcePersist = false
 ): Promise<void> {
   if (
     updates.length === 0 &&
@@ -653,14 +666,20 @@ export async function recordUsage(
   }
   // Saves storage operations on hosts with a small monthly quota.
   if (persistenceDisabledForTests()) return;
-  if (process.env.VERCEL && !env.blobToken) {
+  if (process.env.VERCEL && !env.blobToken && !process.env.DATABASE_URL) {
     writePersistenceWarningHere = VERCEL_STORAGE_WARNING;
     console.error(`[groq] Usage was not persisted. ${VERCEL_STORAGE_WARNING}`);
     return;
   }
+  const shouldPersist =
+    forcePersist ||
+    quarantinedKeyNames.length > 0 ||
+    Date.now() - lastPersistedAt >= USAGE_PERSIST_INTERVAL_MS;
+  if (!shouldPersist) return;
   try {
     const { file } = await readFile();
     await persistUsageFile(mergeSeenHere(file));
+    lastPersistedAt = Date.now();
     writePersistenceWarningHere = null;
   } catch {
     writePersistenceWarningHere = "Could not persist the latest Groq usage snapshot.";
