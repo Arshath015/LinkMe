@@ -212,7 +212,7 @@ export function GroqUsageRing() {
         <RingSvg pct={pct} tone={tone} />
         <span className="workspace-nav-usage-trigger-label">Groq</span>
       </button>
-      <div className="workspace-nav-usage-details">
+      <div className="workspace-nav-usage-details workspace-nav-usage-popover">
         <div className="workspace-nav-usage-heading">
           <RingSvg pct={pct} tone={tone} />
           <strong>Groq usage</strong>

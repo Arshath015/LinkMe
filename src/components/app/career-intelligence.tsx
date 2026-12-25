@@ -20,6 +20,7 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
+  X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { WorkspaceHeader, WorkspaceNavigation } from "@/components/app/workspace-navigation";
@@ -38,7 +39,12 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { errorText, readApi } from "@/lib/clientError";
 import { applicationPrefillFromResume, type ApplicationPrefill } from "@/lib/career-intelligence/prefill";
-import { careerResumeKey, unaddedCareerResumeOptions } from "@/lib/career-intelligence/resumes";
+import {
+  careerResumeKey,
+  dismissCareerResumeOption,
+  filterDismissedCareerResumeOptions,
+  unaddedCareerResumeOptions,
+} from "@/lib/career-intelligence/resumes";
 import {
   APPLICATION_STATUSES,
   CAREER_EVENT_TYPES,
@@ -191,6 +197,8 @@ export function CareerIntelligence() {
   const [refreshing, setRefreshing] = useState(false);
   const [formOpen, setFormOpen] = useState(false);
   const [unaddedResumesOpen, setUnaddedResumesOpen] = useState(false);
+  const [dismissedResumeKeys, setDismissedResumeKeys] = useState<string[]>([]);
+  const [showDismissedResumes, setShowDismissedResumes] = useState(false);
   const [editingApplication, setEditingApplication] = useState<CareerApplication | null>(null);
   const [form, setForm] = useState<ApplicationForm>(emptyApplicationForm());
   const [addingCustomJobSource, setAddingCustomJobSource] = useState(false);
@@ -265,12 +273,20 @@ export function CareerIntelligence() {
     });
   }, [applications, search, statusFilter]);
 
-  const unaddedResumeOptions = useMemo(
+  const allUnaddedResumeOptions = useMemo(
     () => unaddedCareerResumeOptions(
       resumeOptions,
       applications.map((application) => application.submittedResume)
     ),
     [applications, resumeOptions]
+  );
+  const unaddedResumeOptions = useMemo(
+    () => filterDismissedCareerResumeOptions(allUnaddedResumeOptions, dismissedResumeKeys),
+    [allUnaddedResumeOptions, dismissedResumeKeys]
+  );
+  const dismissedResumeOptions = useMemo(
+    () => allUnaddedResumeOptions.filter((option) => dismissedResumeKeys.includes(careerResumeKey(option))),
+    [allUnaddedResumeOptions, dismissedResumeKeys]
   );
 
   const jobSourceOptions = useMemo(() => {
@@ -520,16 +536,16 @@ export function CareerIntelligence() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {!loading && unaddedResumeOptions.length > 0 && (
+              {!loading && allUnaddedResumeOptions.length > 0 && (
                 <Button
                   type="button"
                   variant="outline"
                   aria-haspopup="dialog"
-                  aria-label={`Show ${unaddedResumeOptions.length} saved resume${unaddedResumeOptions.length === 1 ? "" : "s"} not added to an application`}
+                  aria-label={`Show ${allUnaddedResumeOptions.length} saved resume${allUnaddedResumeOptions.length === 1 ? "" : "s"} not added to an application`}
                   onClick={() => setUnaddedResumesOpen(true)}
                 >
                   <FileText aria-hidden="true" />
-                  {unaddedResumeOptions.length} resume{unaddedResumeOptions.length === 1 ? "" : "s"} not added
+                  {allUnaddedResumeOptions.length} resume{allUnaddedResumeOptions.length === 1 ? "" : "s"} not added
                 </Button>
               )}
               <Button type="button" onClick={() => openCreateForm()} disabled={resumeOptions.length === 0}>
@@ -736,18 +752,64 @@ export function CareerIntelligence() {
                     Saved {displayDateTime(option.savedAt)}
                   </p>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  className="w-full shrink-0 sm:w-auto"
-                  aria-label={`Start an application with version ${option.versionNumber} of ${option.jobTitle || "untitled role"}${option.company ? ` at ${option.company}` : ""}`}
-                  onClick={() => openCreateForm(option)}
-                >
-                  <Plus aria-hidden="true" />
-                  Start application
-                </Button>
+                <div className="flex w-full shrink-0 gap-2 sm:w-auto">
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="flex-1 sm:flex-none"
+                    aria-label={`Start an application with version ${option.versionNumber} of ${option.jobTitle || "untitled role"}${option.company ? ` at ${option.company}` : ""}`}
+                    onClick={() => openCreateForm(option)}
+                  >
+                    <Plus aria-hidden="true" />
+                    Start application
+                  </Button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="shrink-0"
+                    aria-label={`Hide version ${option.versionNumber} of ${option.jobTitle || "untitled role"} from this list`}
+                    title="Hide from this list"
+                    onClick={() => setDismissedResumeKeys((keys) => dismissCareerResumeOption(keys, option))}
+                  >
+                    <X aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
             ))}
+            {dismissedResumeOptions.length > 0 && (
+              <div className="border-t border-border/60 pt-3">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setShowDismissedResumes((visible) => !visible)}
+                >
+                  {showDismissedResumes ? "Hide dismissed versions" : `Show dismissed versions (${dismissedResumeOptions.length})`}
+                </Button>
+                {showDismissedResumes && (
+                  <ul className="mt-2 space-y-2" aria-label="Dismissed resume versions">
+                    {dismissedResumeOptions.map((option) => (
+                      <li key={careerResumeKey(option)} className="flex items-center justify-between gap-3 text-xs">
+                        <span className="min-w-0 truncate">
+                          v{option.versionNumber} · {option.company || option.jobTitle} · {option.jobTitle}
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setDismissedResumeKeys((keys) =>
+                            keys.filter((key) => key !== careerResumeKey(option))
+                          )}
+                        >
+                          Show again
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
           <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center justify-between gap-3 border-border/60 px-5 py-3">
             <p className="min-w-0 flex-1 text-xs text-muted-foreground">

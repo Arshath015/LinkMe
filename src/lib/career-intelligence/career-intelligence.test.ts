@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { calculateCareerAnalytics } from "./analytics";
 import { applicationPrefillFromResume } from "./prefill";
-import { unaddedCareerResumeOptions } from "./resumes";
+import {
+  dismissCareerResumeOption,
+  filterDismissedCareerResumeOptions,
+  unaddedCareerResumeOptions,
+} from "./resumes";
 import type {
   ApplicationStatus,
   CareerApplication,
@@ -170,6 +174,26 @@ test("lists resume versions not already linked to an application", () => {
     unaddedCareerResumeOptions(resumeOptions, resumeOptions),
     []
   );
+});
+
+test("dismissing a resume version hides only its chooser entry and leaves its saved option intact", () => {
+  const resumeOptions: CareerResumeOption[] = [{
+    generationId: "generation-dismiss",
+    versionNumber: 4,
+    savedAt: "2025-05-04T10:00:00.000Z",
+    jobTitle: "Platform Engineer",
+    company: "Example Corp",
+    format: "domestic",
+    track: "core-ai",
+    domain: "platform-engineer",
+    atsScore: 80,
+    current: true,
+  }];
+  const dismissedKeys = dismissCareerResumeOption([], resumeOptions[0]);
+
+  assert.deepEqual(filterDismissedCareerResumeOptions(resumeOptions, dismissedKeys), []);
+  assert.equal(resumeOptions.length, 1);
+  assert.equal(resumeOptions[0].versionNumber, 4);
 });
 
 async function loadPersistence() {
