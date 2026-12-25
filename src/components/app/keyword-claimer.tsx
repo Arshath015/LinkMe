@@ -11,6 +11,8 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -58,6 +60,10 @@ function experienceIdsForPlacement(value: string): string[] {
   if (kind === "e") return ids.slice(0, 1);
   if (kind === "b") return ids;
   return [];
+}
+
+function experienceIdsForPlacements(values: string[]): string[] {
+  return [...new Set(values.flatMap(experienceIdsForPlacement))];
 }
 
 export function KeywordClaimer({
@@ -207,16 +213,22 @@ export function KeywordClaimer({
 
   function canSubmitBulkSelection(): boolean {
     const drafts = reconcileKeywordPlacementDrafts(chosen, placementDrafts);
-    return Boolean(kb && chosen.length > 1 && drafts.length > 0) && drafts.every((draft) =>
-      draft.keywords.every((keyword) =>
+    const usesBulkFlow = chosen.length > 1 || drafts.some((draft) => draft.placements.length > 1);
+    return Boolean(kb && usesBulkFlow && drafts.length > 0) && drafts.every((draft) =>
+      draft.placements.length > 0 && draft.keywords.every((keyword) =>
         hasValidClaimPlacement(
           kb?.projects ?? [],
-          draft.placement,
+          draft.placements,
           draft.projectMappings,
           hasKnowledgeBaseEvidence(keyword)
         )
       )
     );
+  }
+
+  function usesBulkPlacementFlow(): boolean {
+    const drafts = reconcileKeywordPlacementDrafts(chosen, placementDrafts);
+    return chosen.length > 1 || drafts.some((draft) => draft.placements.length > 1);
   }
 
   function hasRequiredContextForSelection(): boolean {
@@ -290,12 +302,21 @@ export function KeywordClaimer({
     });
   }
 
-  function updateDraftPlacement(groupId: string, placement: string) {
+  function updateDraftPlacements(groupId: string, placements: string[]) {
     const draft = placementDrafts.find((item) => item.id === groupId);
     setPlacementDrafts((previous) => previous.map((draft) =>
-      draft.id === groupId
-        ? { ...draft, placement, projectMappings: {} }
-        : draft
+      {
+        if (draft.id !== groupId) return draft;
+        const selectedExperienceIds = new Set(experienceIdsForPlacements(placements));
+        return {
+          ...draft,
+          placements,
+          projectMappings: Object.fromEntries(
+            Object.entries(draft.projectMappings)
+              .filter(([experienceId]) => selectedExperienceIds.has(experienceId))
+          ),
+        };
+      }
     ));
     setNeedsContext((previous) =>
       previous.filter((keyword) => !draft?.keywords.some((item) => item.toLowerCase() === keyword.toLowerCase()))
@@ -331,11 +352,11 @@ export function KeywordClaimer({
       if (next.length === 1 && selected.length > 1) {
         const remainingKeyword = next[0];
         const remainingDraft = nextDrafts.find((draft) => draft.keywords.includes(remainingKeyword));
-        if (remainingDraft?.placement) {
-          setPlacements((previous) => ({ ...previous, [remainingKeyword]: remainingDraft.placement }));
+        if (remainingDraft?.placements.length === 1) {
+          setPlacements((previous) => ({ ...previous, [remainingKeyword]: remainingDraft.placements[0] }));
           setNotes((previous) => ({ ...previous, [remainingKeyword]: remainingDraft.note }));
         }
-        const experienceId = experienceIdsForPlacement(remainingDraft?.placement ?? "")[0];
+        const experienceId = experienceIdsForPlacements(remainingDraft?.placements ?? [])[0];
         if (experienceId && remainingDraft?.projectMappings[experienceId]?.length) {
           setProjectMappings((previous) => ({
             ...previous,
@@ -465,11 +486,11 @@ export function KeywordClaimer({
         if (remaining.length === 1) {
           const keyword = remaining[0];
           const draft = remainingDrafts.find((item) => item.keywords.includes(keyword));
-          if (draft) {
-            setPlacements((previous) => ({ ...previous, [keyword]: draft.placement }));
+          if (draft?.placements.length === 1) {
+            setPlacements((previous) => ({ ...previous, [keyword]: draft.placements[0] }));
             setNotes((previous) => ({ ...previous, [keyword]: draft.note }));
           }
-          const experienceId = experienceIdsForPlacement(draft?.placement ?? "")[0];
+          const experienceId = experienceIdsForPlacements(draft?.placements ?? [])[0];
           if (experienceId && draft?.projectMappings[experienceId]?.length) {
             setProjectMappings((previous) => ({
               ...previous,
@@ -501,7 +522,7 @@ export function KeywordClaimer({
   }
 
   async function save() {
-    if (chosen.length > 1) {
+    if (usesBulkPlacementFlow()) {
       await saveBulkSelection();
       return;
     }
@@ -625,6 +646,16 @@ export function KeywordClaimer({
       chosen.some((selectedKeyword) => canonicalJdKeywordKey(selectedKeyword) === canonicalJdKeywordKey(keyword))
     );
   const configuredDrafts = reconcileKeywordPlacementDrafts(chosen, placementDrafts);
+  const bulkPlacementFlow =
+    chosen.length > 1 || configuredDrafts.some((draft) => draft.placements.length > 1);
+  const groupPlacementOptions = groups.filter((group) => group.label !== "Multiple placements");
+  const experiencePlacementOptions = groupPlacementOptions
+    .filter((group) => group.label === "Professional experience" || group.label === "Internships & co-ops")
+    .flatMap((group) => group.options);
+  const placementLabelByValue = new Map([
+    [GENERAL, "Skills section"],
+    ...groups.flatMap((group) => group.options.map((option) => [option.value, option.label] as const)),
+  ]);
 
   return (
     <div className="flex flex-col gap-3">
@@ -787,54 +818,43 @@ export function KeywordClaimer({
               available; if an experience has none, its own documented bullets can support the placement.
             </p>
           )}
-          {chosen.length > 1 && (
+          {bulkPlacementFlow && (
             <div className="flex flex-col gap-3 rounded-md bg-muted/40 p-3">
-              <div className="flex flex-col gap-2">
-                <p className="text-xs font-medium">Choose keywords to combine</p>
-                <div className="flex flex-wrap gap-2">
-                  {chosen.map((keyword) => (
-                    <label key={`group-select-${keyword}`} className="flex items-center gap-1.5 rounded border border-border px-2 py-1 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={groupingSelection.includes(keyword)}
-                        onChange={(event) => setGroupingSelection((previous) =>
-                          event.target.checked
-                            ? [...previous, keyword]
-                            : previous.filter((item) => item !== keyword)
-                        )}
-                      />
-                      {keyword}
-                    </label>
-                  ))}
+              {chosen.length > 1 && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-xs font-medium">Choose keywords to combine</p>
+                  <div className="flex flex-wrap gap-2">
+                    {chosen.map((keyword) => (
+                      <label key={`group-select-${keyword}`} className="flex items-center gap-1.5 rounded border border-border px-2 py-1 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={groupingSelection.includes(keyword)}
+                          onChange={(event) => setGroupingSelection((previous) =>
+                            event.target.checked
+                              ? [...previous, keyword]
+                              : previous.filter((item) => item !== keyword)
+                          )}
+                        />
+                        {keyword}
+                      </label>
+                    ))}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="self-start"
+                    disabled={groupingSelection.length < 2}
+                    onClick={groupSelectedKeywords}
+                  >
+                    Group selected{groupingSelection.length > 0 ? ` (${groupingSelection.length})` : ""}
+                  </Button>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  className="self-start"
-                  disabled={groupingSelection.length < 2}
-                  onClick={groupSelectedKeywords}
-                >
-                  Group selected{groupingSelection.length > 0 ? ` (${groupingSelection.length})` : ""}
-                </Button>
-              </div>
+              )}
               {configuredDrafts.map((draft, index) => {
-                const experienceId = experienceIdsForPlacement(draft.placement)[0];
-                const linkedProjects = experienceId && kb
-                  ? projectsForExperience(kb.projects, experienceId)
-                  : [];
-                const selectedProjects = experienceId
-                  ? draft.projectMappings[experienceId] ?? []
-                  : [];
-                const experience = experienceId
-                  ? kb?.experience.find((entry) => entry.id === experienceId)
-                  : undefined;
+                const experienceIds = experienceIdsForPlacements(draft.placements);
                 const groupNeedsContext = draft.keywords.some((keyword) =>
                   needsContextSet.has(keyword.toLowerCase())
-                );
-                const projectSelectionValid = Boolean(
-                  experienceId && kb &&
-                  hasValidExperienceProjectSelection(kb.projects, experienceId, selectedProjects)
                 );
                 return (
                   <div
@@ -866,118 +886,209 @@ export function KeywordClaimer({
                         </Button>
                       )}
                     </div>
-                    <Label htmlFor={`placement-${index}`} className="text-xs">Placement</Label>
-                    <Select
-                      value={draft.placement}
-                      onValueChange={(value) => updateDraftPlacement(draft.id, String(value))}
-                    >
-                      <SelectTrigger id={`placement-${index}`} className="w-full">
-                        <SelectValue>
-                          {(value: string) =>
-                            value === GENERAL
-                              ? "Skills section"
-                              : (groups.flatMap((group) => group.options)
-                                  .find((option) => option.value === value)?.label ?? "Choose a placement")
-                          }
-                        </SelectValue>
-                      </SelectTrigger>
-                      <SelectContent
-                        alignItemWithTrigger={false}
-                        className="max-h-[min(20rem,var(--available-height))] w-[min(24rem,calc(100vw-2rem))]"
+                    <Label id={`placement-label-${index}`} className="text-xs">Placement</Label>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            type="button"
+                            variant="outline"
+                            aria-labelledby={`placement-label-${index}`}
+                            className="w-full justify-between"
+                          >
+                            <span className="truncate text-left">
+                              {draft.placements.length === 0
+                                ? "Choose one or more placements"
+                                : draft.placements.length === 1
+                                  ? placementLabelByValue.get(draft.placements[0]) ?? "1 placement selected"
+                                  : `${draft.placements.length} placements selected`}
+                            </span>
+                          </Button>
+                        }
+                      />
+                      <DropdownMenuContent
+                        align="start"
+                        className="z-50 w-[min(28rem,calc(100vw-2rem))] max-h-[min(24rem,var(--available-height))]"
                       >
-                        <SelectGroup>
-                          <SelectItem value={GENERAL}>Skills section</SelectItem>
-                        </SelectGroup>
-                        {groups.map((group) => {
+                        <DropdownMenuGroup>
+                          <DropdownMenuLabel>Skills section</DropdownMenuLabel>
+                          <DropdownMenuCheckboxItem
+                            checked={draft.placements.includes(GENERAL)}
+                            onCheckedChange={(checked) =>
+                              updateDraftPlacements(
+                                draft.id,
+                                checked
+                                  ? [...draft.placements, GENERAL]
+                                  : draft.placements.filter((value) => value !== GENERAL)
+                              )
+                            }
+                          >
+                            Skills section
+                          </DropdownMenuCheckboxItem>
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        {experiencePlacementOptions.length > 1 && (
+                          <>
+                            <DropdownMenuCheckboxItem
+                              checked={experiencePlacementOptions.every((option) =>
+                                draft.placements.includes(option.value)
+                              )}
+                              onCheckedChange={(checked) => {
+                                const nonExperiencePlacements = draft.placements.filter(
+                                  (value) => !experiencePlacementOptions.some((option) => option.value === value)
+                                );
+                                updateDraftPlacements(
+                                  draft.id,
+                                  checked
+                                    ? [...nonExperiencePlacements, ...experiencePlacementOptions.map((option) => option.value)]
+                                    : nonExperiencePlacements
+                                );
+                              }}
+                            >
+                              Select all experiences
+                            </DropdownMenuCheckboxItem>
+                            <DropdownMenuSeparator />
+                          </>
+                        )}
+                        {groupPlacementOptions.map((group) => {
                           const options = group.options.filter((option) => !option.value.startsWith("b|"));
                           return options.length > 0 ? (
-                            <SelectGroup key={group.label}>
-                              <SelectLabel>{group.label}</SelectLabel>
+                            <DropdownMenuGroup key={group.label}>
+                              <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
                               {options.map((option) => (
-                                <SelectItem key={option.value} value={option.value}>
-                                  {option.label}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          ) : null;
-                        })}
-                      </SelectContent>
-                    </Select>
-                    {experienceId && kb && (
-                      <div className="flex flex-col gap-2 rounded-md border border-border p-2.5">
-                        <Label className="text-xs">
-                          Supporting projects linked to {experience?.company ?? "this experience"}
-                        </Label>
-                        {linkedProjects.length > 0 ? (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger
-                              render={
-                                <Button type="button" variant="outline" className="w-full justify-between">
-                                  <span className="truncate text-left">
-                                    {selectedProjects.length === 0
-                                      ? "Choose project(s)"
-                                      : selectedProjects.length === 1
-                                        ? linkedProjects.find((project) => project.id === selectedProjects[0])?.name
-                                        : `${selectedProjects.length} projects selected`}
-                                  </span>
-                                </Button>
-                              }
-                            />
-                            <DropdownMenuContent
-                              align="start"
-                              className="w-[min(28rem,calc(100vw-2rem))] max-h-[min(20rem,var(--available-height))]"
-                            >
-                              {linkedProjects.length > 1 && (
-                                <>
-                                  <DropdownMenuCheckboxItem
-                                    checked={selectedProjects.length === linkedProjects.length}
-                                    onCheckedChange={(checked) =>
-                                      updateDraftProjectSelection(
-                                        draft.id,
-                                        experienceId,
-                                        checked ? linkedProjects.map((project) => project.id) : []
-                                      )
-                                    }
-                                  >
-                                    Select all projects
-                                  </DropdownMenuCheckboxItem>
-                                  <DropdownMenuSeparator />
-                                </>
-                              )}
-                              {linkedProjects.map((project) => (
                                 <DropdownMenuCheckboxItem
-                                  key={project.id}
-                                  checked={selectedProjects.includes(project.id)}
-                                  onCheckedChange={(checked) => {
-                                    const next = new Set(selectedProjects);
-                                    if (checked) next.add(project.id);
-                                    else next.delete(project.id);
-                                    updateDraftProjectSelection(draft.id, experienceId, [...next]);
-                                  }}
+                                  key={option.value}
+                                  checked={draft.placements.includes(option.value)}
+                                  onCheckedChange={(checked) =>
+                                    updateDraftPlacements(
+                                      draft.id,
+                                      checked
+                                        ? [...draft.placements, option.value]
+                                        : draft.placements.filter((value) => value !== option.value)
+                                    )
+                                  }
                                 >
-                                  <span className="flex min-w-0 flex-col">
-                                    <span className="truncate">{project.name}</span>
-                                    {project.subtitle && (
-                                      <span className="truncate text-xs text-muted-foreground">{project.subtitle}</span>
-                                    )}
-                                  </span>
+                                  {option.label}
                                 </DropdownMenuCheckboxItem>
                               ))}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        ) : (
-                          <p className="text-xs text-muted-foreground">
-                            No projects are linked here. This experience&apos;s documented bullets can still support the placement.
-                          </p>
-                        )}
-                        {linkedProjects.length > 0 && !projectSelectionValid && (
-                          <p className="text-xs text-destructive">
-                            Choose a linked project or add a factual note if the experience bullets do not support
-                            every keyword in this group.
-                          </p>
-                        )}
+                            </DropdownMenuGroup>
+                          ) : null;
+                        })}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                    {draft.placements.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5" aria-label="Selected placements">
+                        {draft.placements.map((placement) => (
+                          <span
+                            key={placement}
+                            className="inline-flex max-w-full items-center gap-1 rounded-full border border-border bg-muted px-2 py-1 text-xs"
+                          >
+                            <span className="truncate">{placementLabelByValue.get(placement) ?? placement}</span>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${placementLabelByValue.get(placement) ?? "placement"}`}
+                              className="rounded-full px-1 text-muted-foreground hover:text-foreground"
+                              onClick={() =>
+                                updateDraftPlacements(
+                                  draft.id,
+                                  draft.placements.filter((value) => value !== placement)
+                                )
+                              }
+                            >
+                              ×
+                            </button>
+                          </span>
+                        ))}
                       </div>
                     )}
+                    {experienceIds.map((experienceId) => {
+                      const experience = kb?.experience.find((entry) => entry.id === experienceId);
+                      const linkedProjects = kb
+                        ? projectsForExperience(kb.projects, experienceId)
+                        : [];
+                      const selectedProjects = draft.projectMappings[experienceId] ?? [];
+                      const projectSelectionValid = Boolean(
+                        kb && hasValidExperienceProjectSelection(kb.projects, experienceId, selectedProjects)
+                      );
+                      return (
+                        <div
+                          key={experienceId}
+                          className="flex flex-col gap-2 rounded-md border border-border p-2.5"
+                        >
+                          <Label className="text-xs">
+                            Supporting projects linked to {experience?.company ?? "this experience"}
+                          </Label>
+                          {linkedProjects.length > 0 ? (
+                            <DropdownMenu>
+                              <DropdownMenuTrigger
+                                render={
+                                  <Button type="button" variant="outline" className="w-full justify-between">
+                                    <span className="truncate text-left">
+                                      {selectedProjects.length === 0
+                                        ? "Choose project(s)"
+                                        : selectedProjects.length === 1
+                                          ? linkedProjects.find((project) => project.id === selectedProjects[0])?.name
+                                          : `${selectedProjects.length} projects selected`}
+                                    </span>
+                                  </Button>
+                                }
+                              />
+                              <DropdownMenuContent
+                                align="start"
+                                className="z-50 w-[min(28rem,calc(100vw-2rem))] max-h-[min(20rem,var(--available-height))]"
+                              >
+                                {linkedProjects.length > 1 && (
+                                  <>
+                                    <DropdownMenuCheckboxItem
+                                      checked={selectedProjects.length === linkedProjects.length}
+                                      onCheckedChange={(checked) =>
+                                        updateDraftProjectSelection(
+                                          draft.id,
+                                          experienceId,
+                                          checked ? linkedProjects.map((project) => project.id) : []
+                                        )
+                                      }
+                                    >
+                                      Select all projects
+                                    </DropdownMenuCheckboxItem>
+                                    <DropdownMenuSeparator />
+                                  </>
+                                )}
+                                {linkedProjects.map((project) => (
+                                  <DropdownMenuCheckboxItem
+                                    key={project.id}
+                                    checked={selectedProjects.includes(project.id)}
+                                    onCheckedChange={(checked) => {
+                                      const next = new Set(selectedProjects);
+                                      if (checked) next.add(project.id);
+                                      else next.delete(project.id);
+                                      updateDraftProjectSelection(draft.id, experienceId, [...next]);
+                                    }}
+                                  >
+                                    <span className="flex min-w-0 flex-col">
+                                      <span className="truncate">{project.name}</span>
+                                      {project.subtitle && (
+                                        <span className="truncate text-xs text-muted-foreground">{project.subtitle}</span>
+                                      )}
+                                    </span>
+                                  </DropdownMenuCheckboxItem>
+                                ))}
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              No projects are linked here. This experience&apos;s documented bullets can still support the placement.
+                            </p>
+                          )}
+                          {linkedProjects.length > 0 && !projectSelectionValid && (
+                            <p className="text-xs text-destructive">
+                              Choose a linked project or add a factual note if the experience bullets do not support
+                              every keyword in this group.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                     {groupNeedsContext && (
                       <p role="alert" className="text-xs text-destructive">
                         Add factual context for:{" "}
@@ -1012,7 +1123,7 @@ export function KeywordClaimer({
               })}
             </div>
           )}
-          {chosen.length === 1 && chosen.map((keyword) => (
+          {chosen.length === 1 && !bulkPlacementFlow && chosen.map((keyword) => (
             <div key={keyword} className="flex flex-col gap-2 rounded-md bg-muted/40 p-2.5">
               <Label className="text-sm font-medium">{keyword}</Label>
               {hasKnowledgeBaseEvidence(keyword) ? (
@@ -1212,14 +1323,14 @@ export function KeywordClaimer({
               onClick={save}
               disabled={
                 saving ||
-                (chosen.length > 1
+                (bulkPlacementFlow
                   ? !canSubmitBulkSelection() || !hasRequiredContextForBulkSelection()
                   : !canSubmitSelection() || !hasRequiredContextForSelection())
               }
             >
               {saving
                 ? "Saving..."
-                : chosen.length > 1
+                : bulkPlacementFlow
                   ? `Confirm and incorporate selected (${chosen.length})`
                   : "Confirm and incorporate"}
             </Button>

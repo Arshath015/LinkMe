@@ -4,12 +4,12 @@ import {
   toClaimGroupRequest,
   type ClaimGroupRequest,
 } from "@/lib/matching/claim-groups";
-import type { ConfirmedKeywordPlacementGroup } from "@/lib/types";
+import type { ConfirmedKeywordPlacementGroup, PlacementTarget } from "@/lib/types";
 
 export interface KeywordPlacementDraftGroup {
   id: string;
   keywords: string[];
-  placement: string;
+  placements: string[];
   projectMappings: Record<string, string[]>;
   note: string;
 }
@@ -20,12 +20,12 @@ function draftId(keywords: string[]): string {
 
 export function createKeywordPlacementDraft(
   keywords: string[],
-  values: Partial<Omit<KeywordPlacementDraftGroup, "id" | "keywords">> = {}
+  values: Partial<Omit<KeywordPlacementDraftGroup, "id" | "keywords">> & { placement?: string } = {}
 ): KeywordPlacementDraftGroup {
   return {
     id: draftId(keywords),
     keywords: [...keywords],
-    placement: values.placement ?? "",
+    placements: values.placements ? [...values.placements] : values.placement ? [values.placement] : [],
     projectMappings: Object.fromEntries(
       Object.entries(values.projectMappings ?? {}).map(([experienceId, projectIds]) => [
         experienceId,
@@ -111,16 +111,47 @@ export function keywordPlacementDraftsToRequests(
   allowedKeywords: string[]
 ): ClaimGroupRequest[] {
   const placements: ConfirmedKeywordPlacementGroup[] = drafts.flatMap((draft) => {
-    const [kind, ...idParts] = draft.placement.split("|");
-    const placementId = idParts.join("|");
-    if (kind !== "e" && kind !== "p" && draft.placement !== "general") return [];
+    const targets = draft.placements.flatMap((placement): PlacementTarget[] => {
+      const [kind, ...idParts] = placement.split("|");
+      if (placement === "general") return [{ type: "skills" }];
+      if (kind === "e" && idParts[0]) {
+        return [{
+          type: "experience",
+          experienceId: idParts[0],
+          ...(draft.projectMappings[idParts[0]]?.length
+            ? { supportingProjectIds: draft.projectMappings[idParts[0]] }
+            : {}),
+        }];
+      }
+      if (kind === "p" && idParts[0]) return [{ type: "project", projectId: idParts[0] }];
+      if (kind === "b" && idParts.length > 0) {
+        return idParts.map((experienceId) => ({
+          type: "experience" as const,
+          experienceId,
+          ...(draft.projectMappings[experienceId]?.length
+            ? { supportingProjectIds: draft.projectMappings[experienceId] }
+            : {}),
+        }));
+      }
+      return [];
+    });
+    const first = targets[0];
+    if (!first) return [];
+    const legacyFields = first.type === "skills"
+      ? { placementType: "skills" as const }
+      : first.type === "project"
+        ? { placementType: "project" as const, placementId: first.projectId }
+        : {
+            placementType: "experience" as const,
+            placementId: first.experienceId,
+            ...(first.supportingProjectIds?.length
+              ? { supportingProjectIds: first.supportingProjectIds }
+              : {}),
+          };
     return [{
       keywords: draft.keywords,
-      placementType: kind === "e" ? "experience" : kind === "p" ? "project" : "skills",
-      ...(kind === "e" || kind === "p" ? { placementId } : {}),
-      ...(kind === "e" && placementId && draft.projectMappings[placementId]?.length
-        ? { supportingProjectIds: draft.projectMappings[placementId] }
-        : {}),
+      placements: targets,
+      ...legacyFields,
       note: draft.note.trim(),
     }];
   });

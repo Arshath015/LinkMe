@@ -35,10 +35,10 @@ test("groups a selected subset while preserving individual placement groups and 
     ["Selenium"],
     ["Playwright"],
   ]);
-  assert.equal(requests[0].target.type, "experience");
+  assert.equal(requests[0].placements[0].type, "experience");
   assert.equal(requests[0].note, "Used together in a shared workflow.");
-  assert.equal(requests[1].target.type, "project");
-  assert.equal(requests[2].target.type, "general");
+  assert.equal(requests[1].placements[0].type, "project");
+  assert.equal(requests[2].placements[0].type, "skills");
 });
 
 test("ungroups a combined placement draft into individual groups while retaining its config", () => {
@@ -50,7 +50,40 @@ test("ungroups a combined placement draft into individual groups while retaining
   const singles = ungroupKeywordPlacementDraft([grouped], grouped.id);
 
   assert.deepEqual(singles.map((group) => group.keywords), [["A"], ["B"]]);
-  assert.deepEqual(singles.map((group) => group.placement), ["e|experience-a", "e|experience-a"]);
+  assert.deepEqual(singles.map((group) => group.placements), [["e|experience-a"], ["e|experience-a"]]);
   assert.deepEqual(singles.map((group) => group.note), ["Shared context", "Shared context"]);
   assert.deepEqual(singles[0].projectMappings, { "experience-a": ["project-a"] });
+});
+
+test("submits multiple experience and skills placements once with one shared note", () => {
+  const keywords = ["Scrapy", "Selenium"];
+  const draft = createKeywordPlacementDraft(keywords, {
+    placements: ["e|experience-one", "e|experience-two", "general"],
+    projectMappings: { "experience-one": ["project-one"] },
+    note: "Used together to automate data collection.",
+  });
+  const requests = keywordPlacementDraftsToRequests([draft], keywords);
+
+  assert.deepEqual(requests, [{
+    keywords,
+    placements: [
+      {
+        type: "experience",
+        experienceId: "experience-one",
+        supportingProjectIds: ["project-one"],
+      },
+      { type: "experience", experienceId: "experience-two" },
+      { type: "skills" },
+    ],
+    note: "Used together to automate data collection.",
+  }]);
+
+  const legacySingle = keywordPlacementDraftsToRequests(
+    [createKeywordPlacementDraft(["Scrapy"], { placement: "e|experience-one" })],
+    ["Scrapy"]
+  );
+  assert.deepEqual(legacySingle[0].placements, [{
+    type: "experience",
+    experienceId: "experience-one",
+  }]);
 });

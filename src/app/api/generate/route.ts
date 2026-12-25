@@ -6,6 +6,7 @@ import { getKnowledgeBase, hasKnowledgeBaseTrack, hasResumeContent } from "@/lib
 import { findClaimEvidence } from "@/lib/matching/claim";
 import {
   confirmedKeywordsFromPlacements,
+  confirmedPlacementsExistInKnowledgeBase,
   normalizeConfirmedKeywordPlacementGroups,
 } from "@/lib/matching/claim-groups";
 import type { JDAnalysis, ResumeFormat } from "@/lib/types";
@@ -108,21 +109,7 @@ async function post(req: NextRequest) {
     const confirmedKeywordPlacements = normalizeConfirmedKeywordPlacementGroups(
       submittedPlacements,
       confirmedKeywords
-    ).filter((group) => {
-      if (group.placementType === "skills") return true;
-      if (group.placementType === "project") {
-        return knowledgeBase.projects.some((project) => project.id === group.placementId);
-      }
-      const experience = knowledgeBase.experience.find((entry) => entry.id === group.placementId);
-      return Boolean(
-        experience &&
-          (group.supportingProjectIds ?? []).every((projectId) =>
-            knowledgeBase.projects.some(
-              (project) => project.id === projectId && project.experienceIds?.includes(experience.id)
-            )
-          )
-      );
-    });
+    ).filter((group) => confirmedPlacementsExistInKnowledgeBase(group, knowledgeBase));
     if (confirmedKeywords.length > 0) {
       const unsupported = await unsupportedConfirmedKeywords(confirmedKeywords, track, account.dataScope);
       if (unsupported.length > 0) {

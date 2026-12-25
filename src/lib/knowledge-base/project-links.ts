@@ -276,25 +276,26 @@ export function hasValidExperienceProjectSelection(
 
 export function hasValidClaimPlacement(
   projects: ProjectEntry[],
-  placement: string | undefined,
+  placement: string | string[] | undefined,
   selectedProjectIdsByExperience: Record<string, string[]>,
   hasKnowledgeBaseEvidence: boolean
 ): boolean {
   if (hasKnowledgeBaseEvidence) return true;
-  if (!placement) return false;
-  if (placement === "general") return true;
-
-  const [kind, ...ids] = placement.split("|");
-  if (kind === "p") return Boolean(ids[0]);
-  const experienceIds = kind === "e" ? ids.slice(0, 1) : kind === "b" ? ids : [];
-  return (
-    experienceIds.length > 0 &&
-    experienceIds.every((experienceId) =>
-      hasValidExperienceProjectSelection(
-        projects,
-        experienceId,
-        selectedProjectIdsByExperience[experienceId] ?? []
+  const placements = typeof placement === "string" ? [placement] : placement ?? [];
+  return placements.length > 0 && placements.every((value) => {
+    if (value === "general") return true;
+    const [kind, ...ids] = value.split("|");
+    if (kind === "p") return Boolean(ids[0]);
+    const experienceIds = kind === "e" ? ids.slice(0, 1) : kind === "b" ? ids : [];
+    return (
+      experienceIds.length > 0 &&
+      experienceIds.every((experienceId) =>
+        hasValidExperienceProjectSelection(
+          projects,
+          experienceId,
+          selectedProjectIdsByExperience[experienceId] ?? []
+        )
       )
-    )
-  );
+    );
+  });
 }

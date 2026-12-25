@@ -161,6 +161,27 @@ test("keeps all-experience placements valid when most experiences have no linked
   );
 });
 
+test("validates each selected placement in a group", () => {
+  const experiences = ["experience-one", "experience-two"];
+  const projects = [{
+    ...structuredClone(getSeedKnowledgeBase().projects[0]),
+    id: "linked-project",
+    experienceIds: [experiences[0]],
+  }];
+  const placements = [`e|${experiences[0]}`, `e|${experiences[1]}`, "general"];
+
+  assert.equal(hasValidClaimPlacement(projects, placements, {}, false), true);
+  assert.equal(
+    hasValidClaimPlacement(
+      projects,
+      placements,
+      { [experiences[0]]: ["not-linked"] },
+      false
+    ),
+    false
+  );
+});
+
 test("migrates stable and title-based project references onto canonical project IDs", () => {
   const kb = structuredClone(getSeedKnowledgeBase());
   const [experience] = kb.experience;

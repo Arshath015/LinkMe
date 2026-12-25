@@ -223,11 +223,18 @@ export interface GenerationRecord {
 
 export interface ConfirmedKeywordPlacementGroup {
   keywords: string[];
+  /** All confirmed targets for this keyword group. Older records use the legacy fields below. */
+  placements?: PlacementTarget[];
   placementType: "experience" | "project" | "skills";
   placementId?: string;
   supportingProjectIds?: string[];
   note?: string;
 }
+
+export type PlacementTarget =
+  | { type: "experience"; experienceId: string; supportingProjectIds?: string[] }
+  | { type: "project"; projectId: string }
+  | { type: "skills" };
 
 export type HistorySummary = Pick<
   GenerationRecord,

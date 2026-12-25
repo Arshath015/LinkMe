@@ -31,7 +31,7 @@ interface IncomingClaim {
 function parseTarget(value: unknown): ClaimTarget | null {
   if (!value || typeof value !== "object") return null;
   const target = value as Record<string, unknown>;
-  if (target.type === "general") return { type: "general" };
+  if (target.type === "general" || target.type === "skills") return { type: "general" };
   if (target.type === "experience" && typeof target.experienceId === "string") {
     return { type: "experience", experienceId: target.experienceId };
   }
@@ -99,6 +99,16 @@ async function post(req: NextRequest) {
         if (!Array.isArray(group.keywords) || group.keywords.length === 0) {
           return NextResponse.json({ error: "Each group needs keywords and one placement." }, { status: 400 });
         }
+        const rawPlacements = Array.isArray(group.placements)
+          ? group.placements
+          : group.target
+            ? [group.target]
+            : group.placement
+              ? [group.placement]
+            : [];
+        if (rawPlacements.length === 0 || rawPlacements.length > 20) {
+          return NextResponse.json({ error: "Each group needs between 1 and 20 placements." }, { status: 400 });
+        }
         if (!group.keywords.every((keyword) => typeof keyword === "string")) {
           return NextResponse.json({ error: "Each group needs valid keyword names." }, { status: 400 });
         }
@@ -118,7 +128,29 @@ async function post(req: NextRequest) {
         if (totalKeywords > 25 || keywords.some((keyword) => keyword.length > 80)) {
           return NextResponse.json({ error: "Select no more than 25 valid keywords." }, { status: 400 });
         }
-        rawClaims.push(...keywords.map((keyword) => ({ ...group, keyword, __groupId: groupId })));
+        if (rawClaims.length + keywords.length * rawPlacements.length > 50) {
+          return NextResponse.json(
+            { error: "A confirmation can include no more than 50 keyword placements." },
+            { status: 400 }
+          );
+        }
+        rawClaims.push(
+          ...keywords.flatMap((keyword) =>
+            rawPlacements.map((placement) => ({
+              keyword,
+              target: placement,
+              note: group.note,
+              supportingProjectIds:
+                placement &&
+                typeof placement === "object" &&
+                !Array.isArray(placement) &&
+                Array.isArray((placement as Record<string, unknown>).supportingProjectIds)
+                  ? (placement as Record<string, unknown>).supportingProjectIds
+                  : group.supportingProjectIds,
+              __groupId: groupId,
+            }))
+          )
+        );
       }
     } else {
       const legacyClaims = Array.isArray(body?.claims)
@@ -220,11 +252,23 @@ async function post(req: NextRequest) {
     const kb = JSON.parse(JSON.stringify(current)) as typeof current;
     const results: (ClaimResult & { placementGroup: ConfirmedKeywordPlacementGroup })[] = [];
     type GroupedClaim = ClaimEvidenceMatch & { groupId: string };
+    const targetCountByGroup = new Map<string, Set<string>>();
+    for (const claim of claims) {
+      const targets = targetCountByGroup.get(claim.groupId) ?? new Set<string>();
+      targets.add(JSON.stringify(claim.target));
+      targetCountByGroup.set(claim.groupId, targets);
+    }
     const readyClaims: GroupedClaim[] = partition.readyToApply.map((claim) => ({
       ...claim,
       groupId: claim.groupId ?? uuidv4(),
     }));
-    for (const groupClaims of groupClaimsById(readyClaims)) {
+    const groupsNeedingContext = new Set(
+      evidence.flatMap((claim) =>
+        !claim.evidence.supported && !claim.note && claim.groupId ? [claim.groupId] : []
+      )
+    );
+    const fullySupportedGroups = readyClaims.filter((claim) => !groupsNeedingContext.has(claim.groupId));
+    for (const groupClaims of groupClaimsById(fullySupportedGroups)) {
       const first = groupClaims[0];
       const result = await applyClaim(kb, {
         keywords: groupClaims.map((claim) => claim.keyword),
@@ -235,6 +279,19 @@ async function post(req: NextRequest) {
       const placement = placementFor(first.target);
       const placementGroup: ConfirmedKeywordPlacementGroup = {
         keywords: result.keywords,
+        placements: [
+          first.target.type === "project"
+            ? { type: "project", projectId: first.target.projectId }
+            : first.target.type === "experience" || first.target.type === "bullet"
+              ? {
+                  type: "experience",
+                  experienceId: first.target.experienceId,
+                  ...(first.supportingProjectIds?.length
+                    ? { supportingProjectIds: first.supportingProjectIds }
+                    : {}),
+                }
+              : { type: "skills" },
+        ],
         placementType: placement.placementType,
         ...(placement.placementId ? { placementId: placement.placementId } : {}),
         ...(first.supportingProjectIds?.length ? { supportingProjectIds: first.supportingProjectIds } : {}),
@@ -244,7 +301,10 @@ async function post(req: NextRequest) {
 
       kb.confirmedSkillClaims ??= [];
       for (const claim of groupClaims) {
-        const sharedNote = groupClaims.length > 1 && !claim.evidence.supported && Boolean(claim.note);
+        const sharedNote =
+          (groupClaims.length > 1 || (targetCountByGroup.get(claim.groupId)?.size ?? 0) > 1) &&
+          !claim.evidence.supported &&
+          Boolean(claim.note);
         if (sharedNote) {
           kb.confirmedSkillClaimGroups ??= [];
           if (!kb.confirmedSkillClaimGroups.some((entry) => entry.id === claim.groupId)) {
