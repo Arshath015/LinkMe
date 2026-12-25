@@ -54,6 +54,7 @@ import {
   type CareerEventType,
   type CareerRecommendation,
   type CareerResumeOption,
+  type CareerResumeOptionsResponse,
   type CreateCareerEventInput,
 } from "@/lib/career-intelligence/types";
 import type { GenerationVersionSnapshot } from "@/lib/store";
@@ -177,13 +178,24 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 async function fetchCareerDashboard() {
   const [applications, resumeOptions, analytics] = await Promise.all([
     requestJson<CareerApplication[]>("/api/career-intelligence/applications"),
-    requestJson<CareerResumeOption[]>("/api/career-intelligence/resume-options"),
+    requestJson<CareerResumeOptionsResponse>("/api/career-intelligence/resume-options"),
     requestJson<CareerAnalytics>("/api/career-intelligence/analytics"),
   ]);
-  if (!Array.isArray(applications) || !Array.isArray(resumeOptions)) {
+  if (
+    !Array.isArray(applications) ||
+    !Array.isArray(resumeOptions.resumeOptions) ||
+    !Array.isArray(resumeOptions.dismissedResumeIds) ||
+    !Number.isInteger(resumeOptions.dismissedCount)
+  ) {
     throw new Error("Career Intelligence returned an invalid response.");
   }
-  return { applications, resumeOptions, analytics };
+  return {
+    applications,
+    resumeOptions: resumeOptions.resumeOptions,
+    dismissedResumeIds: resumeOptions.dismissedResumeIds,
+    dismissedCount: resumeOptions.dismissedCount,
+    analytics,
+  };
 }
 
 export function CareerIntelligence() {
@@ -198,7 +210,8 @@ export function CareerIntelligence() {
   const [formOpen, setFormOpen] = useState(false);
   const [unaddedResumesOpen, setUnaddedResumesOpen] = useState(false);
   const [dismissedResumeKeys, setDismissedResumeKeys] = useState<string[]>([]);
-  const [showDismissedResumes, setShowDismissedResumes] = useState(false);
+  const [dismissedCount, setDismissedCount] = useState(0);
+  const [updatingDismissals, setUpdatingDismissals] = useState(false);
   const [editingApplication, setEditingApplication] = useState<CareerApplication | null>(null);
   const [form, setForm] = useState<ApplicationForm>(emptyApplicationForm());
   const [addingCustomJobSource, setAddingCustomJobSource] = useState(false);
@@ -215,6 +228,7 @@ export function CareerIntelligence() {
   const [deleting, setDeleting] = useState(false);
   const prefillRequestId = useRef(0);
   const prefilledValues = useRef<ApplicationPrefill | null>(null);
+  const dismissalOperation = useRef(false);
 
   const loadData = useCallback(async (showRefresh = false) => {
     if (showRefresh) {
@@ -225,6 +239,8 @@ export function CareerIntelligence() {
       const data = await fetchCareerDashboard();
       setApplications(data.applications);
       setResumeOptions(data.resumeOptions);
+      setDismissedResumeKeys(data.dismissedResumeIds);
+      setDismissedCount(data.dismissedCount);
       setAnalytics(data.analytics);
       if (showRefresh) toast.success("Career Intelligence refreshed.");
     } catch (error) {
@@ -237,6 +253,66 @@ export function CareerIntelligence() {
     }
   }, []);
 
+  async function dismissResumeOption(option: CareerResumeOption) {
+    const resumeId = careerResumeKey(option);
+    if (dismissalOperation.current || dismissedResumeKeys.includes(resumeId)) return;
+    dismissalOperation.current = true;
+    setUpdatingDismissals(true);
+    const previousResumeOptions = resumeOptions;
+    const previousDismissedResumeKeys = dismissedResumeKeys;
+    const previousDismissedCount = dismissedCount;
+    setResumeOptions((options) => options.filter((item) => careerResumeKey(item) !== resumeId));
+    setDismissedResumeKeys((keys) => dismissCareerResumeOption(keys, option));
+    setDismissedCount((count) => count + 1);
+    try {
+      const data = await requestJson<CareerResumeOptionsResponse>("/api/career-intelligence/resume-options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "dismiss", resumeId }),
+      });
+      setResumeOptions(data.resumeOptions);
+      setDismissedResumeKeys(data.dismissedResumeIds);
+      setDismissedCount(data.dismissedCount);
+    } catch (error) {
+      setResumeOptions(previousResumeOptions);
+      setDismissedResumeKeys(previousDismissedResumeKeys);
+      setDismissedCount(previousDismissedCount);
+      toast.error(errorText(error, "Could not hide that resume version."));
+    } finally {
+      dismissalOperation.current = false;
+      setUpdatingDismissals(false);
+    }
+  }
+
+  async function restoreDismissedResumeOptions() {
+    if (dismissalOperation.current || dismissedCount === 0) return;
+    dismissalOperation.current = true;
+    setUpdatingDismissals(true);
+    const previousResumeOptions = resumeOptions;
+    const previousDismissedResumeKeys = dismissedResumeKeys;
+    const previousDismissedCount = dismissedCount;
+    setDismissedResumeKeys([]);
+    setDismissedCount(0);
+    try {
+      const data = await requestJson<CareerResumeOptionsResponse>("/api/career-intelligence/resume-options", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "restore" }),
+      });
+      setResumeOptions(data.resumeOptions);
+      setDismissedResumeKeys(data.dismissedResumeIds);
+      setDismissedCount(data.dismissedCount);
+    } catch (error) {
+      setResumeOptions(previousResumeOptions);
+      setDismissedResumeKeys(previousDismissedResumeKeys);
+      setDismissedCount(previousDismissedCount);
+      toast.error(errorText(error, "Could not restore dismissed resume versions."));
+    } finally {
+      dismissalOperation.current = false;
+      setUpdatingDismissals(false);
+    }
+  }
+
   useEffect(() => {
     let cancelled = false;
     async function loadInitialData() {
@@ -245,6 +321,8 @@ export function CareerIntelligence() {
         if (cancelled) return;
         setApplications(data.applications);
         setResumeOptions(data.resumeOptions);
+        setDismissedResumeKeys(data.dismissedResumeIds);
+        setDismissedCount(data.dismissedCount);
         setAnalytics(data.analytics);
       } catch (error) {
         if (!cancelled) {
@@ -284,11 +362,6 @@ export function CareerIntelligence() {
     () => filterDismissedCareerResumeOptions(allUnaddedResumeOptions, dismissedResumeKeys),
     [allUnaddedResumeOptions, dismissedResumeKeys]
   );
-  const dismissedResumeOptions = useMemo(
-    () => allUnaddedResumeOptions.filter((option) => dismissedResumeKeys.includes(careerResumeKey(option))),
-    [allUnaddedResumeOptions, dismissedResumeKeys]
-  );
-
   const jobSourceOptions = useMemo(() => {
     const sources: string[] = [...JOB_SOURCE_OPTIONS];
     for (const value of [...applications.map((application) => application.source), ...customJobSources]) {
@@ -770,51 +843,30 @@ export function CareerIntelligence() {
                     className="shrink-0"
                     aria-label={`Hide version ${option.versionNumber} of ${option.jobTitle || "untitled role"} from this list`}
                     title="Hide from this list"
-                    onClick={() => setDismissedResumeKeys((keys) => dismissCareerResumeOption(keys, option))}
+                    disabled={updatingDismissals}
+                    onClick={() => void dismissResumeOption(option)}
                   >
                     <X aria-hidden="true" />
                   </Button>
                 </div>
               </div>
             ))}
-            {dismissedResumeOptions.length > 0 && (
-              <div className="border-t border-border/60 pt-3">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setShowDismissedResumes((visible) => !visible)}
-                >
-                  {showDismissedResumes ? "Hide dismissed versions" : `Show dismissed versions (${dismissedResumeOptions.length})`}
-                </Button>
-                {showDismissedResumes && (
-                  <ul className="mt-2 space-y-2" aria-label="Dismissed resume versions">
-                    {dismissedResumeOptions.map((option) => (
-                      <li key={careerResumeKey(option)} className="flex items-center justify-between gap-3 text-xs">
-                        <span className="min-w-0 truncate">
-                          v{option.versionNumber} · {option.company || option.jobTitle} · {option.jobTitle}
-                        </span>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setDismissedResumeKeys((keys) =>
-                            keys.filter((key) => key !== careerResumeKey(option))
-                          )}
-                        >
-                          Show again
-                        </Button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
           </div>
           <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center justify-between gap-3 border-border/60 px-5 py-3">
             <p className="min-w-0 flex-1 text-xs text-muted-foreground">
               Choosing a version opens the application form with it selected.
             </p>
+            {dismissedCount > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={updatingDismissals}
+                onClick={() => void restoreDismissedResumeOptions()}
+              >
+                Restore dismissed ({dismissedCount})
+              </Button>
+            )}
             <Button type="button" variant="outline" onClick={() => setUnaddedResumesOpen(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>

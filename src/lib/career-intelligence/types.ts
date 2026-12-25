@@ -127,6 +127,12 @@ export interface CareerResumeOption {
   current: boolean;
 }
 
+export interface CareerResumeOptionsResponse {
+  resumeOptions: CareerResumeOption[];
+  dismissedResumeIds: string[];
+  dismissedCount: number;
+}
+
 export type CareerConfidence = "Low" | "Moderate" | "Higher";
 
 export interface CareerRecommendation {

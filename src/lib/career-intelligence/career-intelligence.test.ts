@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { calculateCareerAnalytics } from "./analytics";
 import { applicationPrefillFromResume } from "./prefill";
 import {
+  careerResumeKey,
   dismissCareerResumeOption,
   filterDismissedCareerResumeOptions,
   unaddedCareerResumeOptions,
@@ -205,8 +206,48 @@ async function loadPersistence() {
   ]);
   if (originalBlobToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN;
   else process.env.BLOB_READ_WRITE_TOKEN = originalBlobToken;
-  return { applications, store };
+  const resumeDismissals = await import("./resume-dismissals");
+  return { applications, store, resumeDismissals };
 }
+
+test("resume dismissals persist per account, restore cleanly, and leave saved resumes intact", async (context) => {
+  const { store, resumeDismissals } = await loadPersistence();
+  const scope = randomUUID();
+  const otherScope = randomUUID();
+  context.after(async () => Promise.all([
+    store.deleteUserData(scope),
+    store.deleteUserData(otherScope),
+  ]));
+
+  const record = generation(randomUUID());
+  await store.saveGeneration(record, scope);
+  const option: CareerResumeOption = {
+    generationId: record.id,
+    versionNumber: 1,
+    savedAt: record.createdAt,
+    jobTitle: record.jobTitle,
+    company: record.company,
+    format: record.format,
+    track: record.track ?? "core-ai",
+    domain: record.domain,
+    atsScore: record.atsScore,
+    current: true,
+  };
+  const resumeId = careerResumeKey(option);
+
+  await resumeDismissals.dismissResumeVersion(scope, resumeId);
+  const reloadedDismissedIds = await resumeDismissals.getDismissedResumeIds(scope);
+  assert.deepEqual(reloadedDismissedIds, [resumeId]);
+  assert.deepEqual(filterDismissedCareerResumeOptions([option], reloadedDismissedIds), []);
+  assert.deepEqual(await resumeDismissals.getDismissedResumeIds(otherScope), []);
+  assert.deepEqual((await store.listHistory(50, scope)).map((item) => item.id), [record.id]);
+
+  await resumeDismissals.restoreDismissedResumeVersions(scope);
+  const restoredDismissedIds = await resumeDismissals.getDismissedResumeIds(scope);
+  assert.deepEqual(restoredDismissedIds, []);
+  assert.deepEqual(filterDismissedCareerResumeOptions([option], restoredDismissedIds), [option]);
+  assert.deepEqual((await store.listHistory(50, scope)).map((item) => item.id), [record.id]);
+});
 
 test("application CRUD records dated status transitions and preserves the exact resume version", async (context) => {
   const { applications, store } = await loadPersistence();
